@@ -69,6 +69,8 @@ ACTUATOR_FIELDS = tuple(car.CarControl.Actuators.schema.fields.keys())
 
 
 class Controls:
+  steer_limit = None  # starpilot/lateral/steer_limit.py, set in __init__ for a Mazda torque car with the toggle
+
   def __init__(self, *, predict_lane_clearance: bool = False) -> None:
     if type(predict_lane_clearance) is not bool:
       raise TypeError("Invalid lane-clearance selection")

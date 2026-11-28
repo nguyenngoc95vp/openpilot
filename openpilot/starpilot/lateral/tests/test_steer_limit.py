@@ -218,3 +218,13 @@ def test_controlsd_wiring():
   calls = {node.func.attr for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Call) and
            isinstance(node.func, ast.Attribute) and getattr(node.func.value, 'attr', None) == 'steer_limit'}
   assert calls == {'update', 'reset'}
+
+
+def test_controls_has_a_class_level_default():
+  # Dom's tests build Controls with Mock(spec=Controls) or Controls.__new__ (test_publish_cycle_timing,
+  # test_control_cycle_timing): without the class attribute they fail on steer_limit instead of Dom's own way
+  from unittest.mock import Mock
+  from openpilot.selfdrive.controls.controlsd import Controls
+  assert Controls.steer_limit is None
+  assert Controls.__new__(Controls).steer_limit is None
+  assert hasattr(Mock(spec=Controls), 'steer_limit')
