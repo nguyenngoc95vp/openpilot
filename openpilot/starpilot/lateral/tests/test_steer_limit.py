@@ -1,4 +1,4 @@
-"""The steer-limit classifier (selfdrive/controls/lib/steer_limit.py, ported from zoompilot) and its controlsd wiring
+"""The steer-limit classifier (starpilot/lateral/steer_limit.py, ported from zoompilot) and its controlsd wiring
 for the Mazda torque cars. The unit table is zoompilot's, run at the Mazda GEN1's slew (10 up, 25 down, of 800) with
 the Torque Interceptor's ceiling as the rail, and at the 2022 CX-5 EPS's (12 of 1200, rail 648)."""
 import pytest
@@ -8,7 +8,8 @@ from openpilot.cereal import custom
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.mazda.values import CAR as MAZDA, MazdaSafetyFlags
 from opendbc.car.toyota.values import CAR as TOYOTA
-from openpilot.selfdrive.controls.lib.steer_limit import CLEAN, SteerLimit, SteerLimitReclassifier, classify, mazda_steer_limit_schedule
+from openpilot.starpilot.lateral.steer_limit import (CLEAN, SteerLimit, SteerLimitReclassifier, classify, make_steer_limit,
+                                                     mazda_steer_limit_schedule)
 
 MAZDA_TI = {'slew_up': 10.0 / 800.0, 'slew_down': 25.0 / 800.0, 'rail_scale': 700.0 / 800.0}
 CX5_2022 = {'slew_up': 12.0 / 1200.0, 'slew_down': 12.0 / 1200.0, 'rail_scale': 648.0 / 1200.0}
@@ -130,6 +131,27 @@ class TestMazdaSchedule:
     assert mazda_steer_limit_schedule(CP.as_reader()) is None
 
 
+class _Params:
+  def __init__(self, on):
+    self.on = on
+
+  def get_bool(self, key):
+    assert key == "MazdaSteerLimitClassifier"
+    return self.on
+
+
+class TestFactory:
+  """controlsd builds the reclassifier only for a Mazda torque car with the toggle on; otherwise it never runs."""
+  def test_mazda_with_the_toggle(self):
+    r = make_steer_limit(cx9_params(True), _Params(True))
+    assert isinstance(r, SteerLimitReclassifier) and r.schedule == pytest.approx((10 / 800, 25 / 800, 700 / 800))
+
+  def test_toggle_off_or_other_brands(self):
+    assert make_steer_limit(cx9_params(True), _Params(False)) is None
+    CP = interfaces[TOYOTA.TOYOTA_RAV4].get_non_essential_params(TOYOTA.TOYOTA_RAV4)
+    assert make_steer_limit(CP.as_reader(), _Params(True)) is None
+
+
 class TestReclassifier:
   """What controlsd.publish hands the next frame: its own mismatch flag, re-decided while the toggle is on and lateral active."""
   TI = (10 / 800, 25 / 800, 700 / 800)
@@ -185,3 +207,14 @@ def test_toggle_is_declared():
   key_info = _HEADER_ONLY_KEYS.get("MazdaSteerLimitClassifier")
   assert key_info is not None and key_info[0] == "BOOL"
   assert custom.StarPilotCarParams  # the vehicle settings page offers it next to Hybrid Longitudinal (vehicle.py)
+
+
+def test_controlsd_wiring():
+  # controlsd builds the reclassifier from the factory and hands its flag through only when one exists
+  import ast
+  from pathlib import Path
+  source = (Path(__file__).parents[3] / 'selfdrive' / 'controls' / 'controlsd.py').read_text()
+  assert 'self.steer_limit = make_steer_limit(self.CP, self.params)' in source
+  calls = {node.func.attr for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Call) and
+           isinstance(node.func, ast.Attribute) and getattr(node.func.value, 'attr', None) == 'steer_limit'}
+  assert calls == {'update', 'reset'}

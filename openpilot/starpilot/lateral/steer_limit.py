@@ -4,8 +4,8 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License
 (https://github.com/zoompilot/zoompilot, LICENSE.md). classify() is ported into StarPilot unchanged from
 openpilot/sunnypilot/selfdrive/controls/lib/steer_limit.py (zoompilot 5b87a72, 2026-10-22); the Mazda
-schedule and SteerLimitReclassifier below are StarPilot's. It runs behind the MazdaSteerLimitClassifier
-toggle (controlsd.publish).
+schedule, SteerLimitReclassifier and make_steer_limit below are StarPilot's. It runs behind the
+MazdaSteerLimitClassifier toggle (controlsd.publish), on Mazda torque cars only.
 
 Steer-limit classifier.
 
@@ -118,3 +118,12 @@ class SteerLimitReclassifier:
     limit = classify(cmd, applied, self.applied_prev, slew_up, slew_down, rail_scale, upstream_flag, error_prev, integrator)
     self.applied_prev = applied
     return limit.limited
+
+
+def make_steer_limit(CP, params) -> SteerLimitReclassifier | None:
+  """controlsd's reclassifier: a Mazda torque car with the MazdaSteerLimitClassifier toggle on (read once, at
+  controlsd start). None everywhere else, where controlsd keeps its own steer_limited_by_safety untouched."""
+  schedule = mazda_steer_limit_schedule(CP)
+  if schedule is None or not params.get_bool("MazdaSteerLimitClassifier"):
+    return None
+  return SteerLimitReclassifier(schedule)
