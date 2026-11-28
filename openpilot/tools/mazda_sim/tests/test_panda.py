@@ -6,7 +6,7 @@ import pytest
 
 from mazda_sim.common.wire import NET_AUX, NET_CAM, NET_CAR
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]  # the repository root (openpilot/ is one level down since the Dom move)
 
 pytest.importorskip("cffi")
 if shutil.which("gcc") is None:

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 SIM = Path(__file__).resolve().parents[1]
-REPO = SIM.parents[1]
+REPO = SIM.parents[2]  # the repository root
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None or not (REPO / ".git").exists(), reason="needs the git checkout")
 
