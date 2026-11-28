@@ -2,7 +2,7 @@
 from opendbc.car import uds
 from opendbc.car.mazda.hybrid import (CRZ_CTRL_ADDR, CRZ_INFO_ADDR, HEARTBEAT_ADDRS, RADAR_BUS, RADAR_COUNTER_ADDR, RADAR_UDS_ADDR,
                                       HybridArbiter, HybridRadarManager, MrccResync, RadarMaster, RadarWitness,
-                                      MrccSwitch, ce_status_is_experimental, ce_status_is_forced_experimental, radar_session_msg,
+                                      MrccSwitch, radar_session_msg,
                                       HYBRID_MASTER_ACTIVE, HYBRID_MASTER_EMULATING, HYBRID_MASTER_PENDING, hybrid_master_status)
 from opendbc.car.mazda.longitudinal import accel_cmd_to_accel, accel_to_accel_cmd, build_crz_ctrl, build_crz_info
 
@@ -22,19 +22,6 @@ def crz_ctrl(active: bool) -> bytes:
 
 def packet(*frames):
   return [(0, list(frames))]
-
-
-class TestCeStatus:
-  def test_standard_statuses(self):
-    assert not ce_status_is_experimental(0)   # OFF
-    assert not ce_status_is_experimental(1)   # USER_DISABLED
-    for status in range(2, 9):
-      assert ce_status_is_experimental(status)
-
-  def test_only_the_drivers_forced_experimental_switches_the_radar(self):
-    assert ce_status_is_forced_experimental(2)                # USER_OVERRIDDEN
-    for status in (0, 1, 3, 4, 5, 6, 7, 8):                   # OFF, USER_DISABLED and every automatic trigger
-      assert not ce_status_is_forced_experimental(status)
 
 
 class TestUdsFrames:

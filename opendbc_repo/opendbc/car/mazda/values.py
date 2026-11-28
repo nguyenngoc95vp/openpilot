@@ -10,21 +10,14 @@ from opendbc.car.fw_query_definitions import FwQueryConfig, Request, StdQueries
 Ecu = CarParams.Ecu
 
 class CarControllerParams:
-  # --- radar session / FSC gate timing (ported from zoompilot's approach) ---
+  # --- FSC gate timing (ported from zoompilot's approach) ---
   # The Forward Sensing Camera checks for the radar at cold boot. Silencing it during that
   # window makes the FSC latch "Smart City Brake Support Malfunction", so defer the teardown
   # until CAM_LANEINFO has been reporting clean for this long.
   FSC_SETTLE_T = 10.0
   CAM_LANEINFO_FRESH_T = 1.5      # longest observed CAM_LANEINFO period
-  STOCK_RADAR_ALIVE_T = 0.5       # CRZ_INFO counter idle time before the radar counts as silent
-  RADAR_SESSION_LIMIT_T = 10.0    # per-attempt UDS budget
-  RADAR_RESTORE_T = 0.5           # stock traffic needed before a handback counts as complete
-  RADAR_UDS_STEP = 50             # radar UDS traffic at 2 Hz
   FSC_SETTLE_FRAMES = int(FSC_SETTLE_T / DT_CTRL)
   CAM_LANEINFO_FRESH_FRAMES = int(CAM_LANEINFO_FRESH_T / DT_CTRL)
-  STOCK_RADAR_ALIVE_FRAMES = int(STOCK_RADAR_ALIVE_T / DT_CTRL)
-  RADAR_SESSION_LIMIT_FRAMES = int(RADAR_SESSION_LIMIT_T / DT_CTRL)
-  RADAR_RESTORE_FRAMES = int(RADAR_RESTORE_T / DT_CTRL)
 
   def __init__(self, CP):
     self.STEER_STEP = 1 # 100 Hz
@@ -36,14 +29,6 @@ class CarControllerParams:
       self.STEER_DRIVER_MULTIPLIER = 40     # weight driver torque
       self.STEER_DRIVER_FACTOR = 1         # from dbc
       self.STEER_ERROR_MAX = 350           # max delta between torque cmd and torque motor
-
-      self.TI_STEER_MAX = 600                # theoretical max_steer 2047
-      self.TI_STEER_DELTA_UP = 6             # torque increase per refresh
-      self.TI_STEER_DELTA_DOWN = 15           # torque decrease per refresh
-      self.TI_STEER_DRIVER_ALLOWANCE = 15    # allowed driver torque before start limiting
-      self.TI_STEER_DRIVER_MULTIPLIER = 40     # weight driver torque
-      self.TI_STEER_DRIVER_FACTOR = 1         # from dbc
-      self.TI_STEER_ERROR_MAX = 350           # max delta between torque cmd and torque motor
 
       # The TI's input to the EPS stops growing at about 650 counts of command: the EPS torque sensor
       # reads 32-34 from 600 up and no more at 800 (CX-9 routes 00000022-35, 11 h), and the TI faults
@@ -152,8 +137,6 @@ class LKAS_LIMITS:
   DISABLE_SPEED = 45    # kph
   ENABLE_SPEED = 52     # kph
   TI_STEER_THRESHOLD = 6
-  TI_DISABLE_SPEED = 0    # kph
-  TI_ENABLE_SPEED = 0     # kph
 
 
 class Buttons:

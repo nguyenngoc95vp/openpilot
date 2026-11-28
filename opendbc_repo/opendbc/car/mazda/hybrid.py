@@ -55,24 +55,6 @@ HEARTBEAT_ADDRS = (0x361, 0x362, 0x363, 0x364, 0x365, 0x366, 0x499)
 WATCHED_ADDRS = frozenset((CRZ_INFO_ADDR, CRZ_CTRL_ADDR) + HEARTBEAT_ADDRS)
 ACCEL_CMD_VALID = (-2000, 2000)  # stock standby frames carry 4094, which is not a command
 
-# starpilot/common/experimental_state.py: 0 = OFF (standard) and 1 = USER_DISABLED (user forced
-# standard). 2 = USER_OVERRIDDEN (user forced experimental), 3-8 = CEM triggered experimental.
-# A bare "non-zero" test (MoreTore's BlendedACC) reads USER_DISABLED as experimental.
-CE_STANDARD_STATUSES = frozenset({0, 1})
-
-
-def ce_status_is_experimental(status: int) -> bool:
-  return int(status) not in CE_STANDARD_STATUSES
-
-
-CE_USER_OVERRIDDEN = 2   # the driver forced experimental mode on (starpilot/common/experimental_state.py)
-
-
-def ce_status_is_forced_experimental(status: int) -> bool:
-  """Only the driver's own forced experimental mode, never Conditional Experimental Mode's automatic triggers."""
-  return int(status) == CE_USER_OVERRIDDEN
-
-
 # Which ACC master is in charge, for the onroad icon: the car controller writes it to this memory param
 # when it changes (openpilot/starpilot/ui/onroad_mazda_hybrid.py reads it).
 HYBRID_MASTER_PARAM = "MazdaHybridMaster"

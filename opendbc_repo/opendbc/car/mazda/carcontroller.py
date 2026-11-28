@@ -263,7 +263,7 @@ class CarController(CarControllerBase):
           # stock LKAS command itself -- same 800-count scale, same 10/25 ramps and driver backoff,
           # limited against the stock channel's last output. So it is never ramped on its own: when
           # the TI comes back from DRIVER_OVER or a ramp-down it resumes at the stock command instead
-          # of climbing from zero. TI_STEER_* in CarControllerParams are unused, as in his build.
+          # of climbing from zero.
           ti_apply_torque = apply_driver_steer_torque_limits(new_torque, self.apply_torque_last,
                                                              CS.out.steeringTorque, self.ccp)
 
