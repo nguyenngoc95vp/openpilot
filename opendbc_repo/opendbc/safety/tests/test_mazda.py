@@ -28,6 +28,12 @@ class TestMazdaSafety(common.CarSafetyTest, common.DriverTorqueSteeringSafetyTes
   # Mazda actually does not set any bit when requesting torque
   NO_STEER_REQ_BIT = True
 
+  def setUp(self):
+    # libsafety is one shared library: a test in another module can leave an alternative experience set (Dom's
+    # starpilot/aol/tests/test_late_lateral_inputs.py leaves 32), which changes the Mazda steering checks
+    common.libsafety_py.libsafety.set_alternative_experience(0)
+    super().setUp()
+
   def _torque_meas_msg(self, torque):
     values = {"STEER_TORQUE_MOTOR": torque}
     return self.packer.make_can_msg_safety("STEER_TORQUE", 0, values)
