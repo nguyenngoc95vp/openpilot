@@ -11,7 +11,7 @@ from opendbc.car.mazda.longitudinal import CAM_BUS, LONG_COMMAND_STEP, NEAR_STOP
                                            create_longitudinal_messages, create_radar_heartbeat_messages, \
                                            create_radar_tester_present, hold_brake_accel, hold_latched_accel, \
                                            near_stop_brake_accel, update_captured_radar_frames
-from opendbc.car.mazda.torque_interceptor import TiCeilingGuard
+from opendbc.car.mazda.torque_interceptor import TiCeilingGuard, configured as ti_configured
 from opendbc.car.mazda.values import CarControllerParams, Buttons, MazdaSafetyFlags
 from openpilot.common.realtime import DT_CTRL
 from openpilot.common.filter_simple import FirstOrderFilter
@@ -49,7 +49,7 @@ class CarController(CarControllerBase):
     self.brake_counter = 0
     self.ccp = CarControllerParams(CP)
     self.ti_ceiling_guard = None
-    if CP.flags & MazdaSafetyFlags.TORQUE_INTERCEPTOR and CP.flags & MazdaSafetyFlags.GEN1:
+    if ti_configured(CP) and CP.flags & MazdaSafetyFlags.GEN1:
       self.ti_ceiling_guard = TiCeilingGuard(self.ccp.TI_CEILING_DIP, self.ccp.TI_CEILING_HOLD_FRAMES,
                                              self.ccp.TI_CEILING_DIP_FRAMES, self.ccp.TI_CEILING - self.ccp.TI_CEILING_DIP)
     # radar emulation state

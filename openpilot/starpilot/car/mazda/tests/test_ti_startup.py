@@ -17,7 +17,7 @@ class State:
 
 
 def parser(bus_timeout=False, states=()):
-  return SimpleNamespace(bus_timeout=bus_timeout, _last_update_nanos=1_000, message_states={i: s for i, s in enumerate(states)})
+  return SimpleNamespace(bus_timeout=bus_timeout, _last_update_nanos=1_000, message_states=dict(enumerate(states)))
 
 
 def parsers(pt=None, body=None, cam=None):

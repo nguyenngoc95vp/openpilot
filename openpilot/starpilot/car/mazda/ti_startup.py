@@ -8,6 +8,7 @@ card may initialize on the car bus alone, as the fork's previous base did. contr
 with a valid CarState, so the same pending state also stands in for that message's validity.
 """
 from opendbc.car import Bus
+from opendbc.car.mazda.torque_interceptor import configured as ti_configured
 from opendbc.car.mazda.values import MazdaSafetyFlags
 from opendbc.can.parser import MAX_BAD_COUNTER
 
@@ -24,7 +25,7 @@ def parser_healthy(cp) -> bool:
 
 def ti_startup_pending(CP, can_parsers, CS) -> bool:
   """True while the car bus is healthy and only the interceptor's bus (bus 1) keeps CarState invalid."""
-  if CP.brand != "mazda" or not (CP.flags & MazdaSafetyFlags.TORQUE_INTERCEPTOR):
+  if not ti_configured(CP):
     return False
   if CS.canValid and not CS.canTimeout:
     return False

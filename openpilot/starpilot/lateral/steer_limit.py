@@ -88,12 +88,13 @@ def mazda_steer_limit_schedule(CP) -> tuple[float, float, float] | None:
   full scale without one). None for any other car, where controlsd keeps its own flag."""
   if getattr(CP, "brand", None) != "mazda" or CP.lateralTuning.which() != "torque":
     return None
-  from opendbc.car.mazda.values import CarControllerParams, MazdaSafetyFlags
+  from opendbc.car.mazda.torque_interceptor import configured as ti_configured
+  from opendbc.car.mazda.values import CarControllerParams
   ccp = CarControllerParams(CP)
   steer_max = getattr(ccp, "STEER_MAX", None)
   if not steer_max:
     return None
-  ceiling = ccp.TI_CEILING if int(CP.flags) & MazdaSafetyFlags.TORQUE_INTERCEPTOR and hasattr(ccp, "TI_CEILING") else steer_max
+  ceiling = ccp.TI_CEILING if ti_configured(CP) and hasattr(ccp, "TI_CEILING") else steer_max
   return ccp.STEER_DELTA_UP / steer_max, ccp.STEER_DELTA_DOWN / steer_max, ceiling / steer_max
 
 

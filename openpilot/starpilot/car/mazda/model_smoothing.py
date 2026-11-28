@@ -12,7 +12,7 @@ The amount is the MazdaLatSmoothSeconds setting (Toggles, "Steering Smoothing"):
 0.05 s by default (half of StarPilot 6's; the owner's choice once lagd had learned the car's delay). More smooths the
 request and the lookahead grows with it; less answers sooner.
 """
-from opendbc.car.mazda.values import MazdaSafetyFlags
+from opendbc.car.mazda.torque_interceptor import configured as ti_configured
 
 PARAM = "MazdaLatSmoothSeconds"
 MIN_SECONDS = 0.01
@@ -46,8 +46,7 @@ def saved_seconds(params) -> float:
 
 
 def applies(cp) -> bool:
-  return (getattr(cp, 'brand', '') == 'mazda' and bool(int(getattr(cp, 'flags', 0)) & MazdaSafetyFlags.TORQUE_INTERCEPTOR) and
-          not cp.passive and not cp.dashcamOnly and not cp.notCar)
+  return ti_configured(cp) and not cp.passive and not cp.dashcamOnly and not cp.notCar
 
 
 def seconds(cp, params=None) -> float:
