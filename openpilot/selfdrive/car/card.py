@@ -49,7 +49,7 @@ from openpilot.starpilot.car.rivian.aol import retained_brake_lateral_intent as 
 from opendbc.car.rivian.stock_aol import (qualified as qualified_rivian_aol,
                                          native_observation as rivian_native_observation,
                                          temporary_restriction as rivian_temporary_restriction)
-from openpilot.starpilot.car.mazda.ti_startup import inactive_keepalive, ti_startup_pending
+from openpilot.starpilot.car.mazda.card_hooks import make_card_hooks
 from opendbc.car.mazda.stock_aol import (qualified as qualified_mazda_aol,
                                         native_observation as mazda_native_observation,
                                         temporary_restriction as mazda_temporary_restriction)
@@ -169,6 +169,7 @@ class Car:
   aol_process_fault_context = None
   curve_replay = False
   car_params_published = False
+  mazda_hooks = None  # starpilot/car/mazda/card_hooks.py, set in __init__ for a Mazda
 
   def __init__(self, CI=None, RI: RadarInterfaceBase | None = None, startup_owner=None) -> None:
     prewarm_cache_contracts(("CarParamsCache", "CarParamsPersistent", "CarParamsPrevRoute"))
@@ -486,8 +487,7 @@ class Car:
     self.controller_cruise_sock = messaging.sub_sock('slcAction', conflate=False) if cruise_action_eligible(self.CP) else None
     self.v_cruise_helper = VCruiseHelper(self.CP)
     self.v_cruise_helper.intervals = read_cruise_intervals(self.params, self.CP)
-    from openpilot.starpilot.car.mazda.low_set_speed import LowSetSpeed
-    self.mazda_low_set_speed = LowSetSpeed(self.CP, self.params) if self.CP.brand == 'mazda' else None
+    self.mazda_hooks = make_card_hooks(self.CP, self.params)
 
     self.experimental_mode = self.params.get_bool("ExperimentalMode")
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
@@ -619,10 +619,9 @@ class Car:
         selected_kph=cruise_helper.v_cruise_kph, is_metric=self.is_metric)
     stop = slc_physical.accepted_target(self.sm, now_ns, after_ns=floor_ns) if self.slc_replay else None
     cruise_helper.slc_stop_kph = slc_target_kph(stop, self.is_metric) if stop is not None else None
-    low_set_speed = getattr(self, 'mazda_low_set_speed', None)
-    if low_set_speed is not None:
+    if self.mazda_hooks is not None:
       # Mazda Lower Minimum Set Speed: openpilot owns the set speed while its emulated radar is the ACC master
-      cruise_helper.owner_set_speed = low_set_speed.owns_set_speed(self.CI.CC)
+      cruise_helper.owner_set_speed = self.mazda_hooks.owns_set_speed(self.CI)
     self.update_cruise_speed(CS, pending, wheel_context=wheel_context)
     if self.controller_cruise_sock is not None:
       for _ in range(8):
@@ -1189,11 +1188,9 @@ class Car:
     if self.CP.brand == 'mazda':
       from openpilot.starpilot.car.mazda.dashboard import compose
       companion = compose(self.CP, self.CI.CS, CS, companion, car_state_stamp=int(cs_send.logMonoTime))
-      if not hasattr(self, 'mazda_card_hooks'):
-        from openpilot.starpilot.car.mazda.hybrid_buttons import MazdaCardHooks
-        self.mazda_card_hooks = MazdaCardHooks(self.CP, self.params)
-      # the hybrid longitudinal mode switch (distance increase); selfdrived counts the horn-tap bookmarks
-      self.mazda_card_hooks.update(self.CI.CS, can_valid=CS.canValid)
+      if self.mazda_hooks is not None:
+        # the hybrid longitudinal mode switch (distance increase); selfdrived counts the horn-tap bookmarks
+        self.mazda_hooks.update_buttons(self.CI, can_valid=CS.canValid)
     elif self.CP.brand == 'hyundai':
       from openpilot.starpilot.car.hyundai.dashboard import compose as hyundai_compose
       companion = hyundai_compose(self.CP, self.CI.CS, CS, companion, car_state_stamp=int(cs_send.logMonoTime))
@@ -1748,7 +1745,7 @@ class Car:
       # Keep stock ECU output intact until CAN and controls are ready. Mazda with the Torque Interceptor is the
       # exception: its feedback bus exists only once pandad has set the Mazda safety mode, which waits for
       # ControlsReady, so the car bus alone decides readiness then (starpilot/car/mazda/ti_startup.py).
-      ti_startup = ti_startup_pending(self.CP, self.CI.can_parsers, CS)
+      ti_startup = self.mazda_hooks is not None and self.mazda_hooks.ti_startup_pending(self.CI, CS)
       can_ready = (CS.canValid and not CS.canTimeout) or ti_startup
       # controlsd marks carControl valid only with a valid CarState: during that startup its liveness has to do
       control_ready = self.sm.all_alive(['carControl']) and (self.sm.valid['carControl'] or ti_startup)
@@ -1955,7 +1952,7 @@ class Car:
           self._clear_learning_evidence()
 
       self.CC_prev = CC
-    elif self.sm.all_alive(['carControl']) and inactive_keepalive(self.CP, self.CI.can_parsers, CS):
+    elif self.mazda_hooks is not None and self.sm.all_alive(['carControl']) and self.mazda_hooks.inactive_keepalive(self.CI, CS):
       # Mazda: the Torque Interceptor reports only once openpilot addresses it, and with radar emulation openpilot
       # stands in for the radar on the car bus; inactive frames go out while carControl is invalid
       # (starpilot/car/mazda/ti_startup.py inactive_keepalive).
