@@ -24,7 +24,7 @@ def test_the_cx9_configuration_qualifies():
 def test_everything_else_stays_out():
   assert not qualified(cx9(source=CarParams.FingerprintSource.fixed))   # a forced platform could be the wrong car
   assert not qualified(cx9(param=9))                                      # no radar emulation
-  assert not qualified(cx9(flags=777 | int(MazdaFlags.RADAR_INTERCEPTOR)))
+  assert not qualified(cx9(flags=777 | 16))                              # any other bit (16: the firmware's radar interceptor)
   assert not qualified(cx9(long=False))
   assert not qualified(cx9(pcm=False))
   assert not qualified(cx9(fingerprint='MAZDA_3_2019'))

@@ -1,4 +1,3 @@
-import copy
 from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
@@ -32,8 +31,6 @@ class CarState(CarStateBase):
 
     can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
     self.shifter_values = can_define.dv["GEAR"]["GEAR"]
-    if CP.flags & MazdaSafetyFlags.MANUAL_TRANSMISSION:
-      self.shifter_values = can_define.dv["MANUAL_GEAR"]["GEAR"]
 
     self.crz_btns_counter = 0
     self.acc_active_last = False
@@ -203,15 +200,6 @@ class CarState(CarStateBase):
       acc_active = cp.vl["PEDALS"]["ACC_ACTIVE"] == 1
       ret.cruiseState.available = acc_armed or acc_active
       ret.cruiseState.enabled = acc_active
-    elif self.CP.flags & MazdaSafetyFlags.RADAR_INTERCEPTOR:
-      self.crz_info = copy.copy(cp_cam.vl["CRZ_INFO"])
-      self.crz_cntr = copy.copy(cp_cam.vl["CRZ_CTRL"])
-      self.cp_cam = cp_cam
-      ret.cruiseState.enabled = cp.vl["PEDALS"]["ACC_ACTIVE"] == 1
-      ret.cruiseState.available = cp.vl["PEDALS"]["CRZ_AVAILABLE"] == 1
-    elif self.CP.flags & MazdaSafetyFlags.NO_MRCC:
-      ret.cruiseState.enabled = cp.vl["PEDALS"]["ACC_ACTIVE"] == 1
-      ret.cruiseState.available = cp.vl["PEDALS"]["CRZ_AVAILABLE"] == 1
     else:
       ret.cruiseState.available = cp.vl["CRZ_CTRL"]["CRZ_AVAILABLE"] == 1
       ret.cruiseState.enabled = cp.vl["CRZ_CTRL"]["CRZ_ACTIVE"] == 1
@@ -236,35 +224,32 @@ class CarState(CarStateBase):
     self.crz_btns_counter = cp.vl["CRZ_BTNS"]["CTR"]
 
     # camera signals
-    if not self.CP.flags & MazdaSafetyFlags.NO_FSC:
-      # The camera's lane-keep state. With the Torque Interceptor the stock lane keep plays no part in steering,
-      # and the dash lane-keep button (the LKAS button to openpilot) flips it with every press, so it is ignored there.
-      stock_lkas_off = cp_cam.vl["CAM_LANEINFO"]["LANE_LINES"] == 0 and not self.CP.flags & MazdaSafetyFlags.TORQUE_INTERCEPTOR
-      ret.invalidLkasSetting = stock_lkas_off
-      self.lkas_disabled = stock_lkas_off
-      self.cam_lkas = cp_cam.vl["CAM_LKAS"]
-      self.cam_laneinfo = cp_cam.vl["CAM_LANEINFO"]
+    # The camera's lane-keep state. With the Torque Interceptor the stock lane keep plays no part in steering,
+    # and the dash lane-keep button (the LKAS button to openpilot) flips it with every press, so it is ignored there.
+    stock_lkas_off = cp_cam.vl["CAM_LANEINFO"]["LANE_LINES"] == 0 and not self.CP.flags & MazdaSafetyFlags.TORQUE_INTERCEPTOR
+    ret.invalidLkasSetting = stock_lkas_off
+    self.lkas_disabled = stock_lkas_off
+    self.cam_lkas = cp_cam.vl["CAM_LKAS"]
+    self.cam_laneinfo = cp_cam.vl["CAM_LANEINFO"]
 
-      # FSC settle gate. BIT2 is deliberately excluded: it can stay high for a whole ignition
-      # cycle without indicating an incomplete boot. A camera dropout restarts the timer, and
-      # the gate starts closed because an unpopulated parser reads all-zero and would
-      # otherwise look settled.
-      laneinfo = cp_cam.vl["CAM_LANEINFO"]
-      # ts_nanos is 0 until a real frame arrives, so this also keeps the gate closed before
-      # the first camera frame -- an unpopulated parser reads all-zero and would look settled.
-      cam_ts = cp_cam.ts_nanos["CAM_LANEINFO"]["LANE_LINES"]
-      if cam_ts != self.cam_laneinfo_ts_last:
-        self.cam_laneinfo_ts_last = cam_ts
-        self.cam_laneinfo_stale_frames = 0
-      else:
-        self.cam_laneinfo_stale_frames = min(self.cam_laneinfo_stale_frames + 1,
-                                             CarControllerParams.CAM_LANEINFO_FRESH_FRAMES)
-      cam_fresh = cam_ts != 0 and self.cam_laneinfo_stale_frames < CarControllerParams.CAM_LANEINFO_FRESH_FRAMES
-      settled = cam_fresh and not (laneinfo["NO_ERR_BIT"] or laneinfo["ERR_BIT"])
-      self.fsc_settled_frames = self.fsc_settled_frames + 1 if settled else 0
-      ret.steerFaultPermanent = cp_cam.vl["CAM_LKAS"]["ERR_BIT_1"] == 1 if not self.CP.flags & MazdaSafetyFlags.TORQUE_INTERCEPTOR else False
-    self.cp_cam = cp_cam
-    self.cp = cp
+    # FSC settle gate. BIT2 is deliberately excluded: it can stay high for a whole ignition
+    # cycle without indicating an incomplete boot. A camera dropout restarts the timer, and
+    # the gate starts closed because an unpopulated parser reads all-zero and would
+    # otherwise look settled.
+    laneinfo = cp_cam.vl["CAM_LANEINFO"]
+    # ts_nanos is 0 until a real frame arrives, so this also keeps the gate closed before
+    # the first camera frame -- an unpopulated parser reads all-zero and would look settled.
+    cam_ts = cp_cam.ts_nanos["CAM_LANEINFO"]["LANE_LINES"]
+    if cam_ts != self.cam_laneinfo_ts_last:
+      self.cam_laneinfo_ts_last = cam_ts
+      self.cam_laneinfo_stale_frames = 0
+    else:
+      self.cam_laneinfo_stale_frames = min(self.cam_laneinfo_stale_frames + 1,
+                                           CarControllerParams.CAM_LANEINFO_FRESH_FRAMES)
+    cam_fresh = cam_ts != 0 and self.cam_laneinfo_stale_frames < CarControllerParams.CAM_LANEINFO_FRESH_FRAMES
+    settled = cam_fresh and not (laneinfo["NO_ERR_BIT"] or laneinfo["ERR_BIT"])
+    self.fsc_settled_frames = self.fsc_settled_frames + 1 if settled else 0
+    ret.steerFaultPermanent = cp_cam.vl["CAM_LKAS"]["ERR_BIT_1"] == 1 if not self.CP.flags & MazdaSafetyFlags.TORQUE_INTERCEPTOR else False
 
     # cruise control button events: cancel (stock always-on-lateral cars only), distance, inc, dec, and the
     # dash lane-keep button as the LKAS button. The list is built in Python before assigning: reading

@@ -41,9 +41,7 @@ DESCRIPTIONS = {
                               "Emulation; with Hybrid Longitudinal only while openpilot (emulation) is the ACC master. The stock radar " +
                               "(MRCC) keeps the car's 19 mph minimum, and a disengage hands back to it. The dash keeps showing its " +
                               "minimum; the openpilot screen shows the real target."),
-  "RadarInterceptorEnabled": tr_noop("Enable if you have installed the radar Iterceptor."),
-  "RadarEmulationEnabled": tr_noop("Silence the stock radar and let openpilot control gas and brake. No extra hardware required. " +
-                                   "Do not enable together with the Radar Interceptor."),
+  "RadarEmulationEnabled": tr_noop("Silence the stock radar and let openpilot control gas and brake. No extra hardware required."),
   "MazdaHybridLong": tr_noop(
     "Requires Radar Emulation. Stock MRCC drives until you hold distance increase (▲) for half a second: openpilot then " +
     "takes gas and brake in experimental mode. Tap it, or hold it again, to go back to MRCC: above 19 mph openpilot " +
@@ -65,16 +63,13 @@ DESCRIPTIONS = {
     "so the following distance and acceleration are not changed.)"
   ),
   "MazdaHornBookmark": tr_noop("A tap of the horn bookmarks the moment in the drive, like the bookmark wheel button."),
-  "NoMRCC": tr_noop("Enable if your car does not have stock MRCC."),
-  "NoFSC": tr_noop("Enable if your car does not have stock FSC."),
-  "ManualTransmission": tr_noop("Enable if your car has a manual transmission."),
 }
 
 
 # the ladelisandwich Mazda fork's toggles (Torque Interceptor, radar emulation, hybrid longitudinal and the body inputs)
-MAZDA_TOGGLES = frozenset(("TorqueInterceptorEnabled", "RadarEmulationEnabled", "RadarInterceptorEnabled", "LowerMinSetSpeed",
+MAZDA_TOGGLES = frozenset(("TorqueInterceptorEnabled", "RadarEmulationEnabled", "LowerMinSetSpeed",
                            "MazdaHybridLong", "MazdaSteerLimitClassifier", "MazdaTcsOffAlert", "MazdaWiperWeatherMode",
-                           "MazdaHornBookmark", "NoMRCC", "NoFSC", "ManualTransmission"))
+                           "MazdaHornBookmark"))
 
 
 class TogglesLayout(Widget):
@@ -188,30 +183,6 @@ class TogglesLayout(Widget):
       "LowerMinSetSpeed": (
         lambda: tr("Lower Minimum Set Speed"),
         DESCRIPTIONS["LowerMinSetSpeed"],
-        "chffr_wheel.png",
-        True,
-      ),
-      "RadarInterceptorEnabled": (
-        lambda: tr("Enable Radar Interceptor"),
-        DESCRIPTIONS["RadarInterceptorEnabled"],
-        "chffr_wheel.png",
-        True,
-      ),
-      "NoMRCC": (
-        lambda: tr("Disable Stock MRCC"),
-        DESCRIPTIONS["NoMRCC"],
-        "chffr_wheel.png",
-        True,
-      ),
-      "NoFSC": (
-        lambda: tr("Disable Stock FSC"),
-        DESCRIPTIONS["NoFSC"],
-        "chffr_wheel.png",
-        True,
-      ),
-      "ManualTransmission": (
-        lambda: tr("Manual Transmission"),
-        DESCRIPTIONS["ManualTransmission"],
         "chffr_wheel.png",
         True,
       ),

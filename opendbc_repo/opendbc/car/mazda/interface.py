@@ -45,11 +45,7 @@ class CarInterface(CarInterfaceBase):
     if candidate not in (CAR.MAZDA_CX5_2022,):
       ret.minSteerSpeed = LKAS_LIMITS.DISABLE_SPEED * CV.KPH_TO_MS
 
-    if p.get_bool("ManualTransmission"):
-      ret.flags |= MazdaSafetyFlags.MANUAL_TRANSMISSION.value
-      ret.transmissionType = structs.CarParams.TransmissionType.manual
-    else:
-      ret.transmissionType = structs.CarParams.TransmissionType.automatic
+    ret.transmissionType = structs.CarParams.TransmissionType.automatic
 
     # Torque Interceptor: lagd starts from steerActuatorDelay + 0.2 until it has its own estimate, and on openpilot 0.11
     # it learns only above 50 mph, so this start is what the model and the controller run on for a long while.
@@ -65,18 +61,8 @@ class CarInterface(CarInterfaceBase):
       ret.safetyConfigs[0].safetyParam |= MazdaSafetyFlags.TORQUE_INTERCEPTOR.value
       ret.minSteerSpeed = 0.0
       ret.steerAtStandstill = True
-    if p.get_bool("RadarInterceptorEnabled"): # Radar Interceptor Installed
-      ret.flags |= MazdaSafetyFlags.RADAR_INTERCEPTOR.value
-      ret.safetyConfigs[0].safetyParam |= MazdaSafetyFlags.RADAR_INTERCEPTOR.value
-      ret.alphaLongitudinalAvailable = alpha_long
-      ret.openpilotLongitudinalControl = True
-      ret.radarUnavailable = False
-      ret.deprecated.startingState = True
-      ret.longitudinalTuning.kiBP = [0., 5., 20., 30.]
-      ret.longitudinalTuning.kiV = [0.36, 0.23, 0.17, 0.1]
-    # Software radar emulation. Only when no hardware Radar Interceptor is installed:
-    # the two paths both own CRZ_INFO/CRZ_CTRL and must never run together.
-    if p.get_bool("RadarEmulationEnabled") and not p.get_bool("RadarInterceptorEnabled"):
+    # Software radar emulation: the stock radar is silenced over UDS and openpilot sends its frames.
+    if p.get_bool("RadarEmulationEnabled"):
       ret.flags |= MazdaSafetyFlags.RADAR_EMULATION.value
       ret.safetyConfigs[0].safetyParam |= MazdaSafetyFlags.RADAR_EMULATION.value
       ret.alphaLongitudinalAvailable = alpha_long
@@ -96,12 +82,6 @@ class CarInterface(CarInterfaceBase):
       # CarParams flag only; the panda runs the radar emulation safety mode for both.
       if p.get_bool("MazdaHybridLong"):
         ret.flags |= MazdaSafetyFlags.HYBRID_LONG.value
-    if p.get_bool("NoMRCC"): # No Mazda Radar Cruise Control; Missing CRZ_CTRL signal
-      ret.flags |= MazdaSafetyFlags.NO_MRCC.value
-      ret.safetyConfigs[0].safetyParam |= MazdaSafetyFlags.NO_MRCC.value
-    if p.get_bool("NoFSC"):  # No Front Sensing Camera
-      ret.flags |= MazdaSafetyFlags.NO_FSC.value
-      ret.safetyConfigs[0].safetyParam |= MazdaSafetyFlags.NO_FSC.value
     if ret.safetyConfigs[0].safetyParam != stock_safety_param:
       ret.safetyConfigs[0].safetyParam |= MazdaSafetyFlags.GEN1.value
 

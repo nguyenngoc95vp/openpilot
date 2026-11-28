@@ -10,10 +10,9 @@ from openpilot.common.params import ParamKeyType, Params, UnknownKeyName, _HEADE
 
 # the device's prebuilt library predates these keys; a library built here from the same header knows them, so the
 # device is simulated by having the library reject them
-FORK_KEYS = frozenset(("TorqueInterceptorEnabled", "RadarInterceptorEnabled", "RadarEmulationEnabled", "LowerMinSetSpeed",
+FORK_KEYS = frozenset(("TorqueInterceptorEnabled", "RadarEmulationEnabled", "LowerMinSetSpeed",
                        "MazdaHybridLong", "MazdaSteerLimitClassifier", "MazdaTcsOffAlert", "MazdaWiperWeatherMode",
-                       "MazdaHornBookmark", "MazdaHybridMaster", "NoMRCC", "NoFSC", "BlendedACC", "ManualTransmission",
-                       "EcuDisableFailed", "TetheringEnabled"))
+                       "MazdaHornBookmark", "MazdaHybridMaster", "EcuDisableFailed", "TetheringEnabled"))
 
 
 class TestHeaderOnlyParams(OpenpilotTestCase):

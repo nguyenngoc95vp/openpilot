@@ -52,10 +52,6 @@ class CarController(CarControllerBase):
     if CP.flags & MazdaSafetyFlags.TORQUE_INTERCEPTOR and CP.flags & MazdaSafetyFlags.GEN1:
       self.ti_ceiling_guard = TiCeilingGuard(self.ccp.TI_CEILING_DIP, self.ccp.TI_CEILING_HOLD_FRAMES,
                                              self.ccp.TI_CEILING_DIP_FRAMES, self.ccp.TI_CEILING - self.ccp.TI_CEILING_DIP)
-    self.hold_timer_frame = 0
-    self.acc_filter = FirstOrderFilter(0.0, .1, DT_CTRL, initialized=False)
-    self.filtered_acc_last = 0
-    self.long_active_last = False
     # radar emulation state
     self.long_counter = 0
     self.radar_counter = 0
@@ -72,7 +68,6 @@ class CarController(CarControllerBase):
     self.params = Params()
     # the onroad hybrid icon reads MazdaHybridMaster from the memory-backed store (see hybrid.py)
     self.params_memory = Params("/dev/shm/params")
-    self.experimental_mode = False
     # Send phases for the replacement radar frames. Always 0 except in hybrid long, where a
     # takeover restarts them so the first frames go out the cycle the stock radar falls silent.
     self.long_phase = 0
@@ -145,8 +140,7 @@ class CarController(CarControllerBase):
 
     want = self.hybrid_arbiter.update(self.hybrid_radar.emulating, engaged, CC.longActive, self.hybrid_experimental,
                                       CS.out.standstill, CS.out.brakePressed, CS.out.gasPressed, CS.out.vEgo, CC.actuators.accel)
-    fsc_ok = CS.fsc_settled or bool(self.CP.flags & MazdaSafetyFlags.NO_FSC)
-    self.hybrid_radar.update(want, witness, CS.out.canValid, fsc_ok)
+    self.hybrid_radar.update(want, witness, CS.out.canValid, CS.fsc_settled)
     if self.hybrid_radar.diagnostic is not None:
       can_sends.append(self.hybrid_radar.diagnostic)
 
@@ -247,8 +241,6 @@ class CarController(CarControllerBase):
     elif not CS.out.standstill:
       self.hazard_release_latched = False
     hazards = bool(getattr(CS, "hazard_lights", False)) and not self.hazard_release_latched
-    if self.frame % HYBRID_MODE_READ_STEP == 0:
-      self.experimental_mode = self.params.get_bool("ExperimentalMode")
     can_sends = []
 
     apply_torque = 0
@@ -499,33 +491,6 @@ class CarController(CarControllerBase):
                                                           v_ego=CS.out.vEgo))
           self.long_counter = (self.long_counter + 1) % 16
         self.resume_button_prev = effective_resume_requested
-      elif self.CP.openpilotLongitudinalControl and self.CP.flags & MazdaSafetyFlags.RADAR_INTERCEPTOR:
-        hold = False
-        if CS.out.standstill:
-          hold = (self.frame - self.hold_timer_frame) < 600
-        else:
-          self.hold_timer_frame = self.frame
-
-          stock_acc = CS.crz_info["ACCEL_CMD"]
-          op_acc = CC.actuators.accel * 1150
-          op_acc = max(-1000, min(op_acc, 1000))
-
-          if self.params.get_bool("BlendedACC"):
-            if CC.longActive:
-              if not self.long_active_last:
-                self.acc_filter.initialized = False
-              target_acc = op_acc if self.experimental_mode else stock_acc
-              acc_output = self.acc_filter.update(target_acc)
-            else:
-              acc_output = stock_acc
-          else:
-            acc_output = op_acc
-
-          acc_output = max(-1000, min(acc_output, 1000))
-          CS.crz_info["ACCEL_CMD"] = acc_output
-
-        if self.frame % 2 == 0:
-          can_sends.extend(mazdacan.create_radar_command(self.packer, self.frame, CC.longActive, CS, hold))
 
     # send steering command
     steer_msgs = mazdacan.create_steering_control(
@@ -541,7 +506,6 @@ class CarController(CarControllerBase):
     new_actuators.torque = apply_torque / self.ccp.STEER_MAX
     new_actuators.torqueOutputCan = apply_torque
 
-    self.long_active_last = CC.longActive
     self.frame += 1
     if _projection is not None:
       _projection.finish(new_actuators.torque)

@@ -86,14 +86,11 @@ class MazdaCarSpecs(CarSpecs):
 class MazdaSafetyFlags(IntFlag):
   # Safety flags
   GEN1 = 1
-  # 2, 4: the firmware's GEN2/GEN3 bits (safety/modes/mazda.h); those platforms are not ported here
+  # 2, 4, 16, 32, 64: the firmware's GEN2, GEN3, radar interceptor, no-FSC and no-MRCC bits (safety/modes/mazda.h),
+  # 128 the old manual-transmission flag; none of them is set here
   TORQUE_INTERCEPTOR = 8
-  RADAR_INTERCEPTOR = 16
-  NO_FSC = 32
-  NO_MRCC = 64
-  MANUAL_TRANSMISSION = 128
   # Software radar emulation: no hardware interceptor, the stock radar is silenced
-  # over UDS and openpilot impersonates it. Mutually exclusive with RADAR_INTERCEPTOR.
+  # over UDS and openpilot impersonates it.
   RADAR_EMULATION = 256
   # Software hybrid longitudinal: stock MRCC and radar emulation, switched at runtime by the
   # driver's mode choice on the distance-increase button (see hybrid.py). CarParams flag only -- it is never ORed
