@@ -33,25 +33,55 @@ redirect, the hotspot changes, `version.py`'s build-metadata fallback, and the r
 `scripts/branch-migration.json` with its `launch_chffrplus.sh` hook (that migration would move the device to
 Dom's `testing` branch; keep it removed).
 
-Checking a change (x86 reflink copy as in the task notes; pass files with the same basename in separate runs):
-- every commit: `python3 openpilot/common/prebuilt_manifest.py .` with nothing else uncommitted, then
-  `python3 tools/ci/check_prebuilt_receipt.py --revision HEAD` (or the valid_receipt one-liner) and
-  `git ls-files -z | xargs -0 file | grep ELF | grep -v aarch64` (must print nothing);
-- Mazda Python (about 2 min): `opendbc_repo/opendbc/car/mazda/tests/`, `opendbc_repo/opendbc/safety/tests/test_mazda*.py`,
-  `openpilot/starpilot/car/mazda/tests/`, `openpilot/selfdrive/controls/tests/test_latcontrol_mazda_ti.py`,
-  `openpilot/starpilot/lateral/tests/test_steer_limit.py`, `openpilot/common/tests/test_params_header_only.py`,
-  `openpilot/starpilot/ui/tests/test_*mazda*.py`, `openpilot/selfdrive/ui/tests/test_mazda_lat_smooth.py`,
-  `openpilot/selfdrive/car/tests/test_init_lifecycle.py`, and `opendbc_repo/opendbc/car/tests/test_car_interfaces.py -k mazda`.
-- Fixed by this cleanup (no longer on the known-failure list): `test_car_interfaces` for the five GEN2/GEN3
-  platforms (gone), `test_init_lifecycle` Bolt (card no longer reads `CI.can_parsers` for other brands),
-  `test_against_torque_driver` after `test_late_lateral_inputs.py` (TestMazdaSafety clears the alternative
-  experience), `test_fw_fingerprint::test_request_ecus_in_versions` (shiftByWire left the Mazda whitelist).
-- `starpilot/aol/tests` (about 30 min): 28 failures left, all Dom's own (25 in test_panda_inventory.py, 3 in
-  test_pq_preferences.py); the 29 GM/runtime/ordinary-axis/steering-companion cases that failed before were the
-  card readiness rule reading `CI.can_parsers` on GM fixtures. Other known Dom reds, unchanged by the fork's
-  Mazda work: test_lkas_long_only (4), test_jetlink_event_faults (2), test_bookmarks numbered alert (flaky),
-  test_publish_cycle_timing (4, a spec'd Mock without `LaC`), test_camera_speed_gates (2), 64 in
-  starpilot/ui/tests (Ford/IONIQ 6 developer panels, widget art, network panel, covered camera).
+Checking a change: `openpilot/tools/mazda/verify.py` (stdlib only; run it from this checkout with the system python).
+The tests run in an x86 reflink copy of the tree (`--x86 DIR` or `MAZDA_X86_COPY`; no `.git` in it), because the
+committed libraries are aarch64:
+
+```
+verify.py copy --to ../x86-<name>          # once: a reflink of ../openpilot-x86 without its .git
+verify.py plan [--base REV] [PATH ...]     # changed files -> test groups, rebuilds, notes (default: uncommitted vs HEAD)
+verify.py test [--base REV] [PATH ...]     # rsync the sources into the copy (files deleted here go there too), run them
+verify.py test --all [--skip-slow]         # every group, one pytest process each (~4 min; --skip-slow drops the
+                                           # 95 s opendbc-mazda-native replay)
+git add ...; verify.py receipt             # prebuilt.json from the INDEX, staged (other edits may stay on disk)
+verify.py commit-check                     # staged receipt, no non-aarch64 ELF, compiled products, every fork file mapped
+git commit ...; verify.py check [--range A..B]   # the same on commits
+verify.py firmware [--run | --reproduce]   # panda firmware recipe; --reproduce rebuilds in the copy, compares byte for byte
+verify.py pandad                           # prints the on-device pandad build steps; never connects to the device
+```
+
+- The map is `GROUPS` and `RULES` in verify.py. `check`/`commit-check` fail when a file in `git diff 8d3ae1b5` matches
+  no rule, and `tools/mazda/tests/test_mazda_verify.py` fails when a Mazda test file is in no group, so a new fork
+  file is mapped when it is added. For a Dom-owned file the groups cover its Mazda hooks; an edit elsewhere in it needs
+  Dom's own suite for that file.
+- `known_failures.txt` is deselected, so a red group is a new failure: Dom's own reds inside the groups
+  (test_jetlink_event_faults 2, test_bookmarks numbered alert 2, flaky) and the two fork-caused FW-query reds below.
+- `compiled_inputs.json` holds the git blobs of the panda firmware's and pandad's sources and binaries (recorded at
+  d9d0243c3; this cleanup touched none of them). A source edit without a rebuild fails as STALE; after the rebuild,
+  `verify.py compiled --record firmware|pandad` (a comment-only edit: `--sources-only`). `firmware --reproduce`
+  matches every committed `*.bin.signed`, gitversion.h and cert.h byte for byte at this commit.
+- `prebuilt_manifest.py .` (Dom's) hashes the working tree and is right only on an otherwise clean tree, with new
+  files already `git add`ed; `verify.py receipt` hashes the index instead.
+- Card's and selfdrived's call sites are exercised, not only listed: `test_card_wiring.py` runs Car.step (TI startup,
+  inactive keepalive) and a real Car for this configuration through state_update (Lower Minimum Set Speed's
+  owner_set_speed, decided before the cruise helper runs) and state_publish (the hybrid button); `test_selfdrive_wiring.py`
+  runs selfdrived's own statements around each hook (TCS-off filter, horn bookmarks, the planner mode between
+  Conditional Mode and the selfdriveState publish).
+- FLM's steering-compatibility token (starpilot/flm/steering_compatibility.py: a hash over latcontrol*, the whole of
+  starpilot/lateral/*.py, opendbc's mazda/*.py and the safety headers) changes with this cleanup (mazda_ti_shaping,
+  steer_limit's move into starpilot/lateral, latcontrol_torque, generic_torque_policy, the opendbc Mazda files), so
+  any saved FLM learning for this car no longer matches. Learning is off by default for this car, so this is moot
+  unless it was turned on. The verification graft after it (tests, tools, controlsd's class default) leaves the token
+  unchanged (checked). `verify.py plan` prints a note for any change to a file the token hashes.
+- Not in any group: `starpilot/aol/tests` in full (about 30 min): 28 failures left, all Dom's own (25 in
+  test_panda_inventory.py, 3 in test_pq_preferences.py). Other known Dom reds outside the groups: test_lkas_long_only
+  (4), test_publish_cycle_timing (4, a spec'd Mock without `LaC`; Controls has a class-level `steer_limit = None` so
+  the fork does not change how it fails), test_camera_speed_gates (2), 64 in starpilot/ui/tests (Ford/IONIQ 6
+  developer panels, widget art, network panel, covered camera).
+- Fixed by this cleanup: `test_car_interfaces` for the five GEN2/GEN3 platforms (gone), `test_init_lifecycle` Bolt
+  (card no longer reads `CI.can_parsers` for other brands), `test_against_torque_driver` after
+  `test_late_lateral_inputs.py` (TestMazdaSafety clears the alternative experience),
+  `test_fw_fingerprint::test_request_ecus_in_versions` (shiftByWire left the Mazda whitelist).
 - Still red, fork-caused, left on purpose: `test_fw_fingerprint::test_fw_request_ecu_whitelist` and
   `test_fw_query_timing` (the port's two extra tester-present FW requests for Mazda; dropping or widening them
   changes what the car is queried for at fingerprinting, which AOL depends on, so that needs a drive).
