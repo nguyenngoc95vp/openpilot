@@ -173,8 +173,8 @@ def model_turn_assist_supported(CP) -> bool:
 
 def mazda_torque_interceptor(CP) -> bool:
   try:
-    from opendbc.car.mazda.values import MazdaSafetyFlags
-    return str(CP.brand) == 'mazda' and bool(int(CP.flags) & MazdaSafetyFlags.TORQUE_INTERCEPTOR)
+    from openpilot.starpilot.lateral.mazda_ti_shaping import torque_interceptor
+    return torque_interceptor(CP)
   except (AttributeError, TypeError, ValueError):
     return False
 

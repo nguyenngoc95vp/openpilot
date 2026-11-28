@@ -67,3 +67,67 @@ def mazda_ti_error_scale(v_ego: float, kp_speeds, kp_values) -> float:
   v = max(float(v_ego), SP6_MIN_SPEED)
   controller_gain = float(np.interp(v, kp_speeds, kp_values)) / float(kp_values[-1])
   return min(sp6_effective_gain(v) / controller_gain, 1.0)
+
+
+def torque_interceptor(CP) -> bool:
+  """opendbc's mazda.torque_interceptor.configured, imported only for a Mazda so other cars load no Mazda code."""
+  if getattr(CP, 'brand', None) != 'mazda':
+    return False
+  from opendbc.car.mazda.torque_interceptor import configured
+  return configured(CP)
+
+
+class MazdaTiPlant:
+  """The TI's speed-shaped plant for a torque controller (LatControlTorque, and the StarPilot controller through it).
+
+  steer_max     the TI ceiling as a fraction of the car controller's scale (the PID limits and saturation sit there)
+  base          (latAccelFactor, friction): the tune or live values, taken as the highway base
+  shape()       writes the base shaped for this speed into the controller's torque_params, recomputing its limits only
+                when a value changes (torque_params is a capnp Float32 builder, so the compare is in float32)
+  rebase()      a new live tune: the new base, shaped at the last speed
+  error_scale() the standard controller's error multiplier (mazda_ti_error_scale on its KP schedule)
+  sp6_error_scale() the StarPilot controller's (get_sp6_mazda_ti_error_scale)
+  """
+
+  def __init__(self, steer_max: float, lat_accel_factor: float, friction: float):
+    self.steer_max = steer_max
+    self.base = (float(lat_accel_factor), float(friction))
+    self.v_ego = 0.0
+
+  def shaped(self, v_ego: float) -> tuple[float, float]:
+    base_lat_accel_factor, base_friction = self.base
+    return (base_lat_accel_factor * get_mazda_ti_lat_accel_factor_scale(v_ego),
+            base_friction * get_mazda_ti_friction_scale(v_ego))
+
+  def rebase(self, lat_accel_factor: float, friction: float) -> tuple[float, float]:
+    self.base = (float(lat_accel_factor), float(friction))
+    return self.shaped(self.v_ego)
+
+  def shape(self, controller, v_ego: float) -> None:
+    self.v_ego = v_ego
+    lat_accel_factor, friction = self.shaped(v_ego)
+    torque_params = controller.torque_params
+    if np.float32(lat_accel_factor) != np.float32(torque_params.latAccelFactor) or \
+       np.float32(friction) != np.float32(torque_params.friction):
+      torque_params.latAccelFactor = lat_accel_factor
+      torque_params.friction = friction
+      controller.update_limits()
+
+  @staticmethod
+  def error_scale(v_ego: float, kp_schedule) -> float:
+    return mazda_ti_error_scale(v_ego, kp_schedule[0], kp_schedule[1])
+
+  @staticmethod
+  def sp6_error_scale(v_ego: float) -> float:
+    return get_sp6_mazda_ti_error_scale(v_ego)
+
+
+def make_mazda_ti_plant(CP, torque_params) -> MazdaTiPlant | None:
+  """The plant for a Mazda with a Torque Interceptor, None for every other car."""
+  if not torque_interceptor(CP):
+    return None
+  from opendbc.car.mazda.values import CarControllerParams
+  ccp = CarControllerParams(CP)
+  # The TI's authority ends at TI_CEILING (700 of 800 counts), where the car controller clamps: the PID limits and the
+  # saturation test sit there too, so a pinned TI is reported instead of hidden behind the command/output mismatch.
+  return MazdaTiPlant(ccp.TI_CEILING / ccp.STEER_MAX, torque_params.latAccelFactor, torque_params.friction)

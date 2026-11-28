@@ -23,6 +23,14 @@ also watches for any nonzero command held unchanged, and lowers it toward zero b
 smaller) for the same moment. Across 22 drives no command between 3 and 675 counts was held for 0.5 s, so
 outside the ceiling and a creep this does not act.
 """
+from opendbc.car.mazda.values import MazdaSafetyFlags
+
+
+def configured(CP) -> bool:
+  """The one "Mazda with a Torque Interceptor" rule: the brand and the TORQUE_INTERCEPTOR CarParams flag (set by the
+  interface from the TorqueInterceptorEnabled toggle). Call sites add their own extra conditions explicitly."""
+  return getattr(CP, 'brand', None) == 'mazda' and bool(int(getattr(CP, 'flags', 0)) & MazdaSafetyFlags.TORQUE_INTERCEPTOR)
+
 
 # VIOL byte -> (mnemonic, class, what trips it), from the TI documentation's violation code table
 VIOLATIONS: dict[int, tuple[str, int, str]] = {

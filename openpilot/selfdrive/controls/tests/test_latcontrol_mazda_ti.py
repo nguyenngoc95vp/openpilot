@@ -95,9 +95,9 @@ class TestMazdaTiShaping(OpenpilotTestCase):
     # 0.005 1/m short of the request: the proportional response is scaled for the TI only
     ti, _ = run_torque(v_ego, True, 0.02, 0.005)
     stock, _ = run_torque(v_ego, False, 0.02, 0.005)
-    self.assertTrue(ti.is_mazda_ti and not stock.is_mazda_ti)
+    self.assertTrue(ti.mazda_ti is not None and stock.mazda_ti is None)
     self.assertGreater(abs(stock.pid.p), 0.0)
-    self.assertAlmostEqual(ti.pid.p, stock.pid.p * ti.mazda_ti_error_scale(v_ego), delta=abs(stock.pid.p) * 1e-6)
+    self.assertAlmostEqual(ti.pid.p, stock.pid.p * ti.mazda_ti.error_scale(v_ego, ti.pid._k_p), delta=abs(stock.pid.p) * 1e-6)
 
   @parameterized.expand([(5.5,), (8.5,), (12.0,)])
   def test_softens_low_speed_integral(self, v_ego):
@@ -106,7 +106,7 @@ class TestMazdaTiShaping(OpenpilotTestCase):
     stock, stock_out = run_torque(v_ego, False, 0.01, 0.0005, friction=0.0)
     self.assertTrue(abs(ti_out) < 1.0 and abs(stock_out) < 1.0)
     self.assertGreater(abs(stock.pid.i), 1e-4)
-    self.assertAlmostEqual(ti.pid.i, stock.pid.i * ti.mazda_ti_error_scale(v_ego), delta=abs(stock.pid.i) * 1e-6)
+    self.assertAlmostEqual(ti.pid.i, stock.pid.i * ti.mazda_ti.error_scale(v_ego, ti.pid._k_p), delta=abs(stock.pid.i) * 1e-6)
 
   @parameterized.expand([(3.0,), (5.0,), (8.5,), (10.0,), (12.0,), (15.0,)])
   def test_shapes_the_torque_by_speed(self, v_ego):
@@ -161,7 +161,7 @@ class TestMazdaTiShaping(OpenpilotTestCase):
     CarInterface = interfaces[TOYOTA.TOYOTA_RAV4]
     CP = CarInterface.get_non_essential_params(TOYOTA.TOYOTA_RAV4)
     CP.flags = int(CP.flags) | int(MazdaSafetyFlags.TORQUE_INTERCEPTOR)
-    self.assertFalse(LatControlTorque(CP.as_reader(), CarInterface(CP), DT_CTRL).is_mazda_ti)
+    self.assertIsNone(LatControlTorque(CP.as_reader(), CarInterface(CP), DT_CTRL).mazda_ti)
 
 
 class TestMazdaTiStarPilotController(OpenpilotTestCase):
@@ -173,7 +173,7 @@ class TestMazdaTiStarPilotController(OpenpilotTestCase):
     CP = cx9_params(True)
     controller = LatControlTorque(CP.as_reader(), interfaces[MAZDA.MAZDA_CX9_2021](CP), DT_CTRL)
     self.assertEqual(controller.controller_mode, ControllerMode.STARPILOT)
-    self.assertTrue(controller.is_mazda_ti and controller.starpilot_extension.policy.mazda_ti)
+    self.assertTrue(controller.mazda_ti is not None and controller.starpilot_extension.policy.mazda_ti)
 
   @parameterized.expand([(3.0,), (5.0,), (7.5,), (10.0,), (12.0,), (13.5,), (20.0,), (30.0,)])
   def test_effective_gain_is_starpilot_6s(self, v_ego):
@@ -191,7 +191,7 @@ class TestMazdaTiStarPilotController(OpenpilotTestCase):
   @parameterized.expand([(3.0,), (8.5,), (15.0,), (25.0,)])
   def test_shapes_the_plant_by_speed(self, v_ego):
     ti, _ = run_torque(v_ego, True, 0.01, 0.0, mode=ControllerMode.STARPILOT)
-    base_lat_accel_factor, base_friction = ti.mazda_ti_base_params
+    base_lat_accel_factor, base_friction = ti.mazda_ti.base
     self.assertAlmostEqual(float(ti.torque_params.latAccelFactor), base_lat_accel_factor * get_mazda_ti_lat_accel_factor_scale(v_ego), places=5)
     self.assertAlmostEqual(float(ti.torque_params.friction), base_friction * get_mazda_ti_friction_scale(v_ego), places=5)
     self.assertAlmostEqual(ti.pid.pos_limit, ti.steer_max * float(ti.torque_params.latAccelFactor), places=5)
