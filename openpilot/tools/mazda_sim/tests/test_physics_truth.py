@@ -51,6 +51,7 @@ def test_ground_truth_plan_follows_a_left_corner():
 
 
 def test_metadrive_blocks_fold_straights_into_curves():
+  pytest.importorskip("cv2")  # world_metadrive imports it; the sim's docker image has it, a plain venv may not
   from mazda_sim.car.world_metadrive import metadrive_blocks
   road = Road.preset("loop", lanes=2, lane_width=3.6)
   blocks = metadrive_blocks(road)

@@ -55,12 +55,8 @@ def test_lkas_torque_needs_controls_allowed(panda):
   assert len(out) == 1 and out[0].net == NET_AUX            # the TI command goes out on the harness's AUX lines
 
 
-GEN1_TI_GAP = ("the build's mazda.h torque-checks CAM_LKAS2 (0x249) on bus 1 for GEN2/GEN3 only: " +
-               "a GEN1 TI command passes the panda whatever its torque")
-
-
-@pytest.mark.xfail(reason=GEN1_TI_GAP, strict=False)
 def test_gen1_ti_torque_needs_controls_allowed(panda):
+  # the panda checks the GEN1 TI command (0x249, bus 1) since the sp7 safety audit (mazda.h)
   panda.set_mode(SAFETY_MAZDA, MAZDA_FLAG_GEN1 | MAZDA_FLAG_TORQUE_INTERCEPTOR)
   assert not panda.safety.controls_allowed
   assert panda.send([_ti_cmd(300)]) == []
