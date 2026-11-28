@@ -4,6 +4,59 @@ State of the work on `mazda-long-ti1-testing` as of 2026-10-27 (evening, PC sess
 local or cloud, can continue without the old conversation.
 
 
+## Where each Mazda behaviour lives, and how to check a change (2026-11-27, branch `sp7-improve-minimal`)
+
+The fork diff against Dom was cut down and the Mazda logic inside Dom's daemons moved behind one named object per
+file, so a one-line Mazda change edits a fork module and is checked by that module's tests. Python only: the panda
+firmware, pandad and `mazda.h` are unchanged (their dead GEN2/GEN3/RI/no-FSC/no-MRCC branches and the 0x274
+ignition rule wait for the next firmware build).
+
+Removed (none of it reachable with safety param 265): the GEN2/GEN3 platforms, fingerprints and DBCs; the radar
+interceptor, NoMRCC, NoFSC, ManualTransmission and BlendedACC paths, params and toggles; `radar_session.py`;
+`hybrid.ce_status_*`; the unused TI_STEER_* / TI_DISABLE/ENABLE_SPEED / radar-session timing constants; the
+regenerated `acados_ocp_long.json` (back to Dom's; only a dev machine's paths differed). Lower Minimum Set Speed
+stays: it is live (`low_set_speed.py`).
+
+| Behaviour | Fork module (tests next to it) | Hook in the Dom file |
+|---|---|---|
+| Set-speed owner, hybrid mode button, TI readiness, inactive keepalive | `starpilot/car/mazda/card_hooks.py` (`test_card_wiring.py`, `test_low_set_speed.py`, `test_card_hooks.py`, `test_ti_startup.py`) | `card.py`: `self.mazda_hooks` (None for other brands), 4 guarded calls |
+| TCS-off filter, horn bookmarks, hybrid planner mode, their toggles | `starpilot/car/mazda/selfdrive_hooks.py` (`test_selfdrive_wiring.py`) | `selfdrived.py`: `self.mazda_hooks`, 4 guarded calls |
+| Steer-limit classifier | `starpilot/lateral/steer_limit.py` (`starpilot/lateral/tests/test_steer_limit.py`) | `controlsd.py`: `self.steer_limit` (None unless Mazda torque car with the toggle) |
+| TI ceiling, speed-shaped plant, error scales (both controllers) | `starpilot/lateral/mazda_ti_shaping.py` `MazdaTiPlant` (`selfdrive/controls/tests/test_latcontrol_mazda_ti.py`) | `latcontrol_torque.py`: `self.mazda_ti`, 3 guarded calls; `generic_torque_policy.py` |
+| "Mazda with a Torque Interceptor" | `opendbc/car/mazda/torque_interceptor.py` `configured()` (`test_flag_consistency.py`) | every TI check calls it |
+| Toggle rows | `starpilot/ui/mazda_toggles.py` (`starpilot/ui/tests/test_mazda_toggles.py`) | `toggles.py`: one update, visibility, row insert |
+| Safety flags in C, C++ and Python | `values.py` `MazdaSafetyFlags`, `stock_aol.TI_RE_SAFETY_PARAM` | `test_flag_consistency.py` parses `mazda.h`, `panda/board/main.c`, `aol_policy.h`, `test_aol_protocol.cc` |
+
+Still in Dom files, by design: `cruise.py` `owner_set_speed` (tested by `test_low_set_speed.py`), modeld's wiper
+gate (`wipers.py`), torqued's `ALLOWED_CARS`, `params.py`'s header-only store, `hyundai/model_smoothing.py`'s
+redirect, the hotspot changes, `version.py`'s build-metadata fallback, and the removal of Dom's
+`scripts/branch-migration.json` with its `launch_chffrplus.sh` hook (that migration would move the device to
+Dom's `testing` branch; keep it removed).
+
+Checking a change (x86 reflink copy as in the task notes; pass files with the same basename in separate runs):
+- every commit: `python3 openpilot/common/prebuilt_manifest.py .` with nothing else uncommitted, then
+  `python3 tools/ci/check_prebuilt_receipt.py --revision HEAD` (or the valid_receipt one-liner) and
+  `git ls-files -z | xargs -0 file | grep ELF | grep -v aarch64` (must print nothing);
+- Mazda Python (about 2 min): `opendbc_repo/opendbc/car/mazda/tests/`, `opendbc_repo/opendbc/safety/tests/test_mazda*.py`,
+  `openpilot/starpilot/car/mazda/tests/`, `openpilot/selfdrive/controls/tests/test_latcontrol_mazda_ti.py`,
+  `openpilot/starpilot/lateral/tests/test_steer_limit.py`, `openpilot/common/tests/test_params_header_only.py`,
+  `openpilot/starpilot/ui/tests/test_*mazda*.py`, `openpilot/selfdrive/ui/tests/test_mazda_lat_smooth.py`,
+  `openpilot/selfdrive/car/tests/test_init_lifecycle.py`, and `opendbc_repo/opendbc/car/tests/test_car_interfaces.py -k mazda`.
+- Fixed by this cleanup (no longer on the known-failure list): `test_car_interfaces` for the five GEN2/GEN3
+  platforms (gone), `test_init_lifecycle` Bolt (card no longer reads `CI.can_parsers` for other brands),
+  `test_against_torque_driver` after `test_late_lateral_inputs.py` (TestMazdaSafety clears the alternative
+  experience), `test_fw_fingerprint::test_request_ecus_in_versions` (shiftByWire left the Mazda whitelist).
+- `starpilot/aol/tests` (about 30 min): 28 failures left, all Dom's own (25 in test_panda_inventory.py, 3 in
+  test_pq_preferences.py); the 29 GM/runtime/ordinary-axis/steering-companion cases that failed before were the
+  card readiness rule reading `CI.can_parsers` on GM fixtures. Other known Dom reds, unchanged by the fork's
+  Mazda work: test_lkas_long_only (4), test_jetlink_event_faults (2), test_bookmarks numbered alert (flaky),
+  test_publish_cycle_timing (4, a spec'd Mock without `LaC`), test_camera_speed_gates (2), 64 in
+  starpilot/ui/tests (Ford/IONIQ 6 developer panels, widget art, network panel, covered camera).
+- Still red, fork-caused, left on purpose: `test_fw_fingerprint::test_fw_request_ecu_whitelist` and
+  `test_fw_query_timing` (the port's two extra tester-present FW requests for Mazda; dropping or widening them
+  changes what the car is queried for at fingerprinting, which AOL depends on, so that needs a drive).
+
+
 ## StarPilot 7: the first drives and what changed after them (2026-11-25, PC session)
 
 The owner's findings after the first sp7 drives (routes `0000000a--0fb6848ddf` and `0000000b--62399ad21f`, 7 min
@@ -53,8 +106,9 @@ when the driver held the wheel. Everything in the loop was 2-3x the old branch a
 (0.039 vs 0.017 m/s^2), the controller output (0.071 vs 0.022), the car (0.069 vs 0.022). The one loop difference left
 was openpilot 0.11 dropping the 0.1 s lateral smoothing (modeld's desired-curvature filter plus the same 0.1 s on the
 model's and the controller's delay). starpilot/car/mazda/model_smoothing.py restores it for the TI through the hook
-modeld and controlsd already call for the Kona (hyundai/model_smoothing.py), so neither file changes (modeld.py is
-hash-pinned by FLM's producer_clock_equivalence). The amount is the owner's to tune: Toggles, "Steering Smoothing"
+modeld and controlsd already call for the Kona (hyundai/model_smoothing.py), so this needs no edit in either file
+(modeld.py carries only the wiper gate, `starpilot/car/mazda/wipers.py`; it is hash-pinned by FLM's
+producer_clock_equivalence). The amount is the owner's to tune: Toggles, "Steering Smoothing"
 (MazdaLatSmoothSeconds, 0.01-0.10 s in 0.01 s steps, default 0.05 s, half of StarPilot 6's), read when modeld and
 controlsd start. The stepper subclasses InitialCruiseSpeedControl so the StarPilot shell's settings adapter shows it. Scan script: PC scratch osc_scan.py (band-passed angle/output/
 desired per 4 s window, episodes with wall-clock times).
@@ -122,15 +176,16 @@ Open from that audit (not done; each needs its own change and a drive):
   drives it agrees with 0x9E except at shutdown, where it stays on ~0.8 s longer (ignition_can flips per frame in
   that window); harmless here because the harness ignition line is high throughout. The bus-1 CRZ_CTRL rule
   (mazda.h rx hook, any config) is a radar-interceptor leftover: bus 1 on this car carries only TI_FEEDBACK and
-  diagnostic traffic, so it is dead code, but any device on the OBD lines sending 0x21c could drive controls_allowed;
-  gate it on radar_interceptor (or remove it with the RI code).
+  diagnostic traffic, so it is dead code; it is gated on radar_interceptor (mazda.h rx hook), so 0x21c on bus 1
+  no longer drives controls_allowed in any other configuration.
 - Hazards do not hold the RES spam while MRCC is master (carcontroller RES path), unlike the emulation path.
 - Other writers of ExperimentalMode switch the ACC master too (Dom's Conditional Mode commit writes it as its
   baseline; the onroad experimental button). With the planner now following the master this stays consistent, but
   a dedicated param would make the master independent of them.
-- Dead code for this car: GEN2/GEN3 platforms, the radar interceptor (RI, BlendedACC), NoMRCC/NoFSC/manual,
-  radar_session.py, ce_status_* in hybrid.py, the Lower Minimum Set Speed toggle (no reader), plain radar emulation
-  without hybrid (EcuDisableFailed path). The stock AOL pieces stay (Dom's tests depend on them).
+- Dead code for this car: the Python side was removed on 2026-11-27 (see the section at the top). Still there:
+  plain radar emulation without hybrid (the EcuDisableFailed path, reachable if MazdaHybridLong is turned off) and
+  the firmware side (mazda.h's GEN2/GEN3, RI, no-FSC and no-MRCC modes, the 0x274 ignition rule). The stock AOL
+  pieces stay (Dom's tests depend on them).
 - selfdrived always initializes through its 6 s timeout with the TI (CarState invalid until ControlsReady).
 - FLM: the TI speed shaping rewrites torque_params each frame below 21 m/s, which resets FLM's baseline; moot while
   learning is off (the new default), but FLM cannot hold an effect on this car if it is turned on.
@@ -181,14 +236,16 @@ the two repositories share GitHub's object store), never as a `git merge`.
   against the old factor, so the port converts the fork's *effective* gain (a flat 1.2-1.5x of the highway gain
   from 5 to 13.5 m/s, 1.0 from 30 m/s) onto Dom's schedule (`mazda_ti_error_scale`). This has not been driven:
   the first drives should be compared against the fork's routes with `ti_steer_report.py`. The steer-limit
-  classifier is wired into Dom's controlsd behind the same toggle (read at startup).
+  classifier (`openpilot/starpilot/lateral/steer_limit.py` since 2026-11-27) is wired into Dom's controlsd behind
+  the same toggle (read at startup).
 - The learned tune: Mazda is admitted to torqued (`ALLOWED_CARS`) and to StarPilot's `learning_allowed`, so the
   live tune reaches the controller on every drive without Force Auto Tune; this was the open finding on the fork.
   Dom reads the Force Auto Tune files directly, so the fork's cache-reader fix is not needed there.
 - selfdrived: TCS off (espDisabled) filtered unless MazdaTcsOffAlert, read with the other params. modeld: the
   wiper gate (no automated lane change while wiping, none for 3 s after the washer) is applied to Dom's
   `auto_ready` through `openpilot/starpilot/car/mazda/wipers.py`; modeld subscribes `starpilotCarState` for it.
-- UI: the twelve Mazda toggles sit in Dom's Toggles page, shown only when the car is a Mazda. The hybrid master
+- UI: the eight Mazda toggles and the Steering Smoothing row sit in Dom's Toggles page, shown only when the car is a
+  Mazda (defined in `openpilot/starpilot/ui/mazda_toggles.py` since 2026-11-27). The hybrid master
   icon draws left of the experimental-mode button (`openpilot/starpilot/ui/onroad_mazda_hybrid.py`). The hotspot
   Off/Always/Onroad modes, the NAT rules and the "share cellular unless on a comma SIM" rule were re-applied to
   Dom's network widget and Wi-Fi manager. The build-metadata fallback in `openpilot/common/version.py`.
@@ -198,7 +255,7 @@ the two repositories share GitHub's object store), never as a `git merge`.
 **Upstream conventions the port had to meet (and the tests that enforce them).**
 - A stock GEN1 runs with safety param 0 on openpilot 0.11: the panda now treats 0 as GEN1, and the interface sets
   the GEN1 bit only together with a fork flag (TI, RI, RE, NoMRCC, NoFSC), so a stock car stays `qualified()` for
-  StarPilot's AOL and the firmware's TI bus switch still sees GEN1|TI. The fork's steerActuatorDelay (0.335) and
+  StarPilot's AOL and the firmware's TI bus switch still sees GEN1|TI. The fork's steerActuatorDelay (0.335, 0.115 since 2026-11-25) and
   "no dashcam-only" apply with the Torque Interceptor toggle; without it upstream's 0.1 and dashcam rule hold
   (the GEN2/GEN3 platforms steer only through the interceptor anyway).
 - `CarParams.vEgoStarting/vEgoStopping/startAccel/startingState` and `longitudinalTuning.kpBP/kpV` are deprecated
@@ -232,7 +289,7 @@ the two repositories share GitHub's object store), never as a `git merge`.
 - The rain driving offsets from the wipers (WeatherChecker.apply_wipers): Dom has no weather driving offsets
   to attach them to; the lane-change half of "Wipers Mean Rain" is there.
 - Lower Minimum Set Speed's StarPilot params part (redneckCruiseAvailable / pcmCruiseSpeed): Dom moved
-  `get_starpilot_params` out of opendbc and the feature is off with hybrid long anyway. The toggle is listed but inert.
+  `get_starpilot_params` out of opendbc. (The toggle itself works again since 2026-11-26, low_set_speed.py.)
 - The install-backup changes (offroad hold, no git history), the Galaxy dashboard stats and params fix, the
   lateral_maneuvers tool edits: Dom's replacements of those modules are different code.
 - card.py's strip-the-long-flag fallback when the radar refuses to go silent (EcuDisableFailed): Dom has no
