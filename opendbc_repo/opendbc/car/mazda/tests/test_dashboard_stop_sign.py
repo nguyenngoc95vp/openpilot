@@ -4,14 +4,14 @@ import pytest
 from opendbc.can import CANPacker
 from opendbc.car import Bus, gen_empty_fingerprint
 from opendbc.car.mazda.interface import CarInterface
-from opendbc.car.mazda.values import CAR, DBC, GEN1
+from opendbc.car.mazda.values import CAR, DBC
 from opendbc.car.mazda.tests.test_stock_startup import complete_frames, exercise_startup
 from openpilot.starpilot.car.mazda import dashboard
 
 SUPPORTED = (CAR.MAZDA_CX5_2022, CAR.MAZDA_CX9_2021)
 
 
-@pytest.mark.parametrize('identity', sorted(GEN1, key=str))
+@pytest.mark.parametrize('identity', list(CAR))
 @pytest.mark.parametrize('alpha,release', ((False, False), (True, False), (False, True), (True, True)))
 def test_all_factory_variants_preserve_stock_ownership(identity, alpha, release):
   cp = CarInterface.get_params(identity, gen_empty_fingerprint(), [], alpha, release, False)
@@ -97,7 +97,7 @@ def test_composition_preserves_other_evidence(age, health, monkeypatch):
   assert message.starpilotCarState.dashboardStopSign == int(valid)
 
 
-@pytest.mark.parametrize('identity', sorted(GEN1, key=str))
+@pytest.mark.parametrize('identity', list(CAR))
 def test_all_six_dom_dashboard_identities_observe_without_new_actuation(identity, monkeypatch):
   cp = CarInterface.get_params(identity, gen_empty_fingerprint(), [], False, False, False)
   ci = CarInterface(cp)

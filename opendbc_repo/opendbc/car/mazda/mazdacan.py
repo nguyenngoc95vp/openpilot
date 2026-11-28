@@ -68,15 +68,6 @@ def create_steering_control(packer, CP, frame, apply_torque, lkas, ti_apply_torq
       }
       msgs.append(packer.make_can_msg("CAM_LKAS2", 1, values))
 
-  elif CP.flags & (MazdaSafetyFlags.GEN2 | MazdaSafetyFlags.GEN3):
-    bus = 1
-    sig_name = "EPS_LKAS"
-    values = {
-      "LKAS_REQUEST": apply_torque,
-      "STEER_FEEL": 10000,
-    }
-    msgs.append(packer.make_can_msg(sig_name, bus, values))
-
   return msgs
 
 def create_alert_command(packer, cam_msg: dict, ldw: bool, steer_required: bool):
@@ -204,30 +195,6 @@ def create_radar_command(packer, frame, active, CS, hold):
       ret.append(packer.make_can_msg(addr_name, 0, values))
 
   return ret
-
-# GEN2 new mazdas
-def create_acc_cmd(packer, values, hold, resume):
-  msg_name = "ACC"
-  bus = 2
-
-  if (values["ACC_ENABLED"]):
-    values["HOLD"] = hold
-    values["RESUME"] = resume
-  else:
-    pass
-
-  return packer.make_can_msg(msg_name, bus, values)
-
-def mazda2019_checksum(address: int, sig, d: bytearray) -> int:
-  checksum = 0
-  if address == 0x220:
-    checksum = 0x2a
-  if address == 0x249:
-    checksum = 0x53
-  # Simple sum over the payload, except for the byte where the checksum lives.
-  for i in range(7):
-    checksum += d[i]
-  return checksum % 256
 
 def mazda2017_checksum(address: int, sig, d: bytearray) -> int:
   sum_val = 0

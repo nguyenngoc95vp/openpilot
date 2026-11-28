@@ -53,8 +53,6 @@ class CarController(CarControllerBase):
       self.ti_ceiling_guard = TiCeilingGuard(self.ccp.TI_CEILING_DIP, self.ccp.TI_CEILING_HOLD_FRAMES,
                                              self.ccp.TI_CEILING_DIP_FRAMES, self.ccp.TI_CEILING - self.ccp.TI_CEILING_DIP)
     self.hold_timer_frame = 0
-    self.hold_delay_frame = 0
-    self.resume_timer_frame = 0
     self.acc_filter = FirstOrderFilter(0.0, .1, DT_CTRL, initialized=False)
     self.filtered_acc_last = 0
     self.long_active_last = False
@@ -528,51 +526,6 @@ class CarController(CarControllerBase):
 
         if self.frame % 2 == 0:
           can_sends.extend(mazdacan.create_radar_command(self.packer, self.frame, CC.longActive, CS, hold))
-
-    elif self.CP.flags & MazdaSafetyFlags.GEN2:
-      if self.CP.openpilotLongitudinalControl:
-        stock_acc = CS.acc["ACCEL_CMD"]
-        op_acc = (CC.actuators.accel * 200) + 2000
-
-        if self.params.get_bool("BlendedACC"):
-          if CC.longActive:
-            if not self.long_active_last:
-              self.acc_filter.initialized = False
-            target_acc = op_acc if self.experimental_mode else stock_acc
-            acc_output = self.acc_filter.update(target_acc)
-          else:
-            acc_output = stock_acc
-        else:
-          acc_output = op_acc if CC.longActive else stock_acc
-
-        CS.acc["ACCEL_CMD"] = acc_output
-
-      resume = False
-      hold = False
-      if self.frame % 2 == 0: # send ACC command at 50hz
-        """
-        Without this hold/resum logic, the car will only stop momentarily.
-        It will then start creeping forward again. This logic allows the car to
-        apply the electric brake to hold the car. The hold delay also fixes a
-        bug with the stock ACC where it sometimes will apply the brakes too early
-        when coming to a stop.
-        """
-        if CS.out.standstill: # if we're stopped
-          # and we have been stopped for more than hold_delay duration: no hard brake before we are fully stopped
-          if not ((self.frame - self.hold_delay_frame) < 50):
-            if ((CC.cruiseControl.resume and CC.actuators.longControlState != LongCtrlState.stopping) or
-                CC.cruiseControl.override or CS.out.gasPressed or
-                (CC.actuators.longControlState == LongCtrlState.starting) or CS.acc["RESUME"]): # if we are resuming or overriding, we want to release the brake
-              self.resume_timer_frame = self.frame # reset the resume timer so its active
-            else: # otherwise we're holding
-              hold = (self.frame - self.hold_timer_frame) < 600 # hold for 6s. This allows the electric brake to hold the car.
-
-        else: # if we're moving
-          self.hold_timer_frame = self.frame # reset the hold timer so its active when we stop
-          self.hold_delay_frame = self.frame # reset the hold delay
-
-        resume = (self.frame - self.resume_timer_frame) < 50 # stay on for 0.5s to release the brake. This allows the car to move.
-        can_sends.append(mazdacan.create_acc_cmd(self.packer, CS.acc, hold, resume))
 
     # send steering command
     steer_msgs = mazdacan.create_steering_control(

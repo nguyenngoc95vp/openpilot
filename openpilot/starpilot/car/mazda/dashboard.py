@@ -1,11 +1,11 @@
 """Optional Mazda camera observation; never a longitudinal control grant."""
 import time
 
-from opendbc.car.mazda.values import GEN1, MazdaFlags
+from opendbc.car.mazda.values import CAR, MazdaFlags
 from openpilot.cereal import messaging
 
 MAX_AGE_NS = 150_000_000
-DASHBOARD_CARS = frozenset(GEN1)  # the mazda_2017 DBC's camera; the fork's GEN2/GEN3 platforms use other DBCs
+DASHBOARD_CARS = frozenset(CAR)
 
 
 def capable(cp):
@@ -13,7 +13,7 @@ def capable(cp):
   # Dom's intentional dashboard commit explicitly covers all six GEN1 IDs. Any GEN1 flag set (the Torque
   # Interceptor and radar emulation configurations of the ladelisandwich fork included) keeps the camera.
   return (cp.brand == 'mazda' and cp.carFingerprint in DASHBOARD_CARS and bool(int(cp.flags) & int(MazdaFlags.GEN1)) and
-          not int(cp.flags) & int(MazdaFlags.GEN2 | MazdaFlags.GEN3) and not cp.notCar)
+          not cp.notCar)
 
 
 def compose(cp, parsed, state, message, *, car_state_stamp):
