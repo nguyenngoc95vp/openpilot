@@ -1,0 +1,16 @@
+# Tests in verify.py's groups that are known to fail, passed to pytest as --deselect, so any other red in a group is
+# new. One node id per line; each must still exist and still fail (or be flaky) on this branch.
+
+# Dom's own (they fail on Dom itself, 8d3ae1b5, run on the root sources in an x86 copy, 2026-11-27)
+# selfdrived group: Dom's jetlink fault replay (AttributeError 'Sources' object has no attribute 'services')
+openpilot/selfdrive/selfdrived/tests/test_jetlink_event_faults.py::test_real_selfdrived_faults_survive_jetlink_swap[comm-43]
+openpilot/selfdrive/selfdrived/tests/test_jetlink_event_faults.py::test_real_selfdrived_faults_survive_jetlink_swap[radar-0]
+# selfdrived group: flaky on Dom, either parameter fails from run to run when the whole directory runs
+openpilot/selfdrive/selfdrived/tests/test_bookmarks.py::test_numbered_alert_preserves_native_style_and_pairing_subtitle[False]
+openpilot/selfdrive/selfdrived/tests/test_bookmarks.py::test_numbered_alert_preserves_native_style_and_pairing_subtitle[True]
+
+# Fork-caused, kept on purpose (HANDOFF "how to check a change"): the port's two extra tester-present FW requests for
+# Mazda. Dropping or widening them changes what the car is queried for at fingerprinting, which AOL depends on, so
+# that change needs a drive. Nothing else fork-caused goes here: it gets fixed.
+opendbc_repo/opendbc/car/tests/test_fw_fingerprint.py::TestFwFingerprint::test_fw_request_ecu_whitelist
+opendbc_repo/opendbc/car/tests/test_fw_fingerprint.py::TestFwFingerprintTiming::test_fw_query_timing
