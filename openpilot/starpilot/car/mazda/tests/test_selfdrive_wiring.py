@@ -104,3 +104,57 @@ def test_selfdrived_calls_every_hook():
             isinstance(node.func.value, (ast.Attribute, ast.Name)) and
             getattr(node.func.value, 'attr', getattr(node.func.value, 'id', None)) == 'mazda_hooks'}
   assert called == {'filter_events', 'horn_bookmarks', 'planner_mode', 'refresh'}
+
+
+def _hook_site(hook):
+  """The `if self.mazda_hooks is not None:` block in SelfdriveD that calls `hook`, the statement list holding it and
+  its index there, so a test can run the block together with the Dom statements around it."""
+  _, owner = _method('__init__')
+  for node in ast.walk(owner):
+    for body in (getattr(node, name, None) for name in ('body', 'orelse')):
+      if not isinstance(body, list):
+        continue
+      for index, statement in enumerate(body):
+        if (isinstance(statement, ast.If) and ast.unparse(statement.test) == 'self.mazda_hooks is not None' and
+            any(isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == hook
+                for call in ast.walk(statement))):
+          return body, index
+  raise AssertionError(f'no guarded mazda_hooks.{hook} call in selfdrived.py')
+
+
+def _run(statements, args, namespace):
+  function = ast.FunctionDef(name='_slice', args=ast.arguments(posonlyargs=[], args=[ast.arg(arg=a) for a in args],
+                             kwonlyargs=[], kw_defaults=[], defaults=[]), body=statements, decorator_list=[], returns=None,
+                             type_params=[])
+  module = ast.fix_missing_locations(ast.Module(body=[function], type_ignores=[]))
+  exec(compile(module, str(SOURCE), 'exec'), namespace)
+  return namespace['_slice']
+
+
+def test_selfdrived_publishes_the_hybrid_choice_as_the_planner_mode():
+  # the override runs after Conditional Mode decided and before selfdriveState goes out, whatever Conditional Mode said
+  body, index = _hook_site('planner_mode')
+  assert ast.unparse(body[index - 1]) == 'self.update_conditional_mode(CS)'
+  assert ast.unparse(body[index + 1]).startswith('self.publish_selfdriveState(CS')
+  publish, _ = _method('publish_selfdriveState')
+  assert 'ss.experimentalMode = self.experimental_mode' in [ast.unparse(node) for node in ast.walk(publish)
+                                                            if isinstance(node, ast.Assign)]
+  tail = _run(body[index - 1:index + 2], ('self', 'CS', 'axis_published'), {})
+  for hybrid_choice in (False, True):
+    for conditional in (False, True):
+      published = []
+      drive = NS(mazda_hooks=MazdaSelfdrive(cx9(), FakeParams(ExperimentalMode=hybrid_choice)))
+      drive.update_conditional_mode = lambda CS, drive=drive, conditional=conditional: setattr(drive, 'experimental_mode', conditional)
+      drive.publish_selfdriveState = lambda CS, axis_published, drive=drive, published=published: published.append(drive.experimental_mode)
+      tail(drive, None, False)
+      assert published == [hybrid_choice]
+
+
+def test_selfdrived_drops_tcs_off_before_adding_the_car_events():
+  body, index = _hook_site('filter_events')
+  assert 'self.events.add_from_msg' in ast.unparse(body[index + 1])
+  add = _run(body[index:index + 2], ('self', 'car_events'), {'EventName': EventName})
+  for alert, expected in ((False, [EventName.doorOpen]), (True, [EventName.espDisabled, EventName.doorOpen])):
+    drive = NS(mazda_hooks=MazdaSelfdrive(cx9(), FakeParams(MazdaTcsOffAlert=alert)), events=Events())
+    add(drive, [messaging.log.OnroadEvent.new_message(name=name).as_reader() for name in (EventName.espDisabled, EventName.doorOpen)])
+    assert sorted(drive.events.names) == sorted(expected)  # Events keeps them sorted
