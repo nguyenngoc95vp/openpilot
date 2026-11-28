@@ -8,8 +8,7 @@ from openpilot.system.ui.widgets.scroller_tici import Scroller
 from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.layouts.settings.initial_cruise_speed import InitialCruiseSpeedControl
-from openpilot.selfdrive.ui.layouts.settings.mazda_lat_smooth import MazdaLatSmoothControl
-from openpilot.starpilot.car.mazda.model_smoothing import applies as mazda_lat_smooth_applies
+from openpilot.starpilot.ui import mazda_toggles
 from openpilot.starpilot.ui.slc_offset_feature import SlcOffsetOwner, native_parked
 from openpilot.starpilot.galaxy.localization_settings import LocalizationSettingsOwner
 from openpilot.starpilot.ui.feature_settings_state import FeatureSettingsRequest
@@ -36,40 +35,7 @@ DESCRIPTIONS = {
   'RecordFront': tr_noop("Upload data from the cabin camera and help improve the driver monitoring algorithm."),
   "IsMetric": tr_noop("Display speed in km/h instead of mph."),
   "RecordAudio": tr_noop("Record and store microphone audio while driving. The audio will be included in the dashcam video in comma connect."),
-  "TorqueInterceptorEnabled": tr_noop("Enable the torque interceptor to control the steering wheel."),
-  "LowerMinSetSpeed": tr_noop("Let openpilot hold set speeds below the car's 19 mph floor, down to about 5 mph, with SET-. Requires Radar " +
-                              "Emulation; with Hybrid Longitudinal only while openpilot (emulation) is the ACC master. The stock radar " +
-                              "(MRCC) keeps the car's 19 mph minimum, and a disengage hands back to it. The dash keeps showing its " +
-                              "minimum; the openpilot screen shows the real target."),
-  "RadarEmulationEnabled": tr_noop("Silence the stock radar and let openpilot control gas and brake. No extra hardware required."),
-  "MazdaHybridLong": tr_noop(
-    "Requires Radar Emulation. Stock MRCC drives until you hold distance increase (▲) for half a second: openpilot then " +
-    "takes gas and brake in experimental mode. Tap it, or hold it again, to go back to MRCC: above 19 mph openpilot " +
-    "cancels the cruise and restarts the radar, which takes about 12 seconds before RES works (the radar icon " +
-    "pulses until then)."
-  ),
-  "MazdaSteerLimitClassifier": tr_noop(
-    "Only freeze the steering integrator when a torque mismatch would wind it further. Without this every " +
-    "rate-limited step counts as a limit, and the integrator sits frozen on up to 30% of highway steering. " +
-    "Ported from zoompilot; try it for a week."
-  ),
-  "MazdaTcsOffAlert": tr_noop(
-    "Treat traction control switched off the way openpilot does on other cars: a warning, then a soft disengage. " +
-    "Off by default so the DSC OFF button stays usable for off-road driving."
-  ),
-  "MazdaWiperWeatherMode": tr_noop(
-    "Take the wipers as a rain report: while they sweep, skip automatic lane changes; a nudged lane change still " +
-    "goes. No lane change starts for three seconds after the washer. (StarPilot 7 has no weather driving offsets, " +
-    "so the following distance and acceleration are not changed.)"
-  ),
-  "MazdaHornBookmark": tr_noop("A tap of the horn bookmarks the moment in the drive, like the bookmark wheel button."),
 }
-
-
-# the ladelisandwich Mazda fork's toggles (Torque Interceptor, radar emulation, hybrid longitudinal and the body inputs)
-MAZDA_TOGGLES = frozenset(("TorqueInterceptorEnabled", "RadarEmulationEnabled", "LowerMinSetSpeed",
-                           "MazdaHybridLong", "MazdaSteerLimitClassifier", "MazdaTcsOffAlert", "MazdaWiperWeatherMode",
-                           "MazdaHornBookmark"))
 
 
 class TogglesLayout(Widget):
@@ -138,55 +104,8 @@ class TogglesLayout(Widget):
         "metric.png",
         False,
       ),
-      "TorqueInterceptorEnabled": (
-        lambda: tr("Enable Torque Interceptor"),
-        DESCRIPTIONS["TorqueInterceptorEnabled"],
-        "chffr_wheel.png",
-        True,
-      ),
-      "RadarEmulationEnabled": (
-        lambda: tr("Enable Radar Emulation"),
-        DESCRIPTIONS["RadarEmulationEnabled"],
-        "chffr_wheel.png",
-        True,
-      ),
-      "MazdaHybridLong": (
-        lambda: tr("Hybrid Longitudinal"),
-        DESCRIPTIONS["MazdaHybridLong"],
-        "chffr_wheel.png",
-        True,
-      ),
-      "MazdaSteerLimitClassifier": (
-        lambda: tr("Smarter Steer Limit Flag"),
-        DESCRIPTIONS["MazdaSteerLimitClassifier"],
-        "chffr_wheel.png",
-        True,
-      ),
-      "MazdaTcsOffAlert": (
-        lambda: tr("Traction Control Off Alert"),
-        DESCRIPTIONS["MazdaTcsOffAlert"],
-        "chffr_wheel.png",
-        True,
-      ),
-      "MazdaWiperWeatherMode": (
-        lambda: tr("Wipers Mean Rain"),
-        DESCRIPTIONS["MazdaWiperWeatherMode"],
-        "chffr_wheel.png",
-        True,
-      ),
-      "MazdaHornBookmark": (
-        lambda: tr("Horn Tap Bookmarks"),
-        DESCRIPTIONS["MazdaHornBookmark"],
-        "chffr_wheel.png",
-        True,
-      ),
-      "LowerMinSetSpeed": (
-        lambda: tr("Lower Minimum Set Speed"),
-        DESCRIPTIONS["LowerMinSetSpeed"],
-        "chffr_wheel.png",
-        True,
-      ),
     }
+    self._toggle_defs.update(mazda_toggles.toggle_defs())  # shown only for a Mazda (starpilot/ui/mazda_toggles.py)
 
     self._long_personality_setting = multiple_button_item(
       lambda: tr("Driving Personality"),
@@ -207,15 +126,7 @@ class TogglesLayout(Widget):
       icon="speed_limit.png",
     )
     self._initial_cruise_speed.set_visible(lambda: ui_state.CP is not None and ui_state.has_longitudinal_control and not ui_state.CP.pcmCruise)
-    self._mazda_lat_smooth = ListItem(
-      title=lambda: tr("Steering Smoothing"),
-      description=lambda: tr("Mazda with the Torque Interceptor: how much the model's steering request is smoothed, with the " +
-                             "matching lookahead. More is calmer, less answers sooner. StarPilot 6 ran 0.10 s; the default is " +
-                             "0.05 s. Changes apply the next time the car starts."),
-      action_item=MazdaLatSmoothControl(),
-      icon="chffr_wheel.png",
-    )
-    self._mazda_lat_smooth.set_visible(lambda: ui_state.CP is not None and mazda_lat_smooth_applies(ui_state.CP))
+    self._mazda_lat_smooth = mazda_toggles.lat_smooth_item()
     self._locked_toggles = set()
     for param, (title, desc, icon, needs_restart) in self._toggle_defs.items():
       toggle = toggle_item(
@@ -242,8 +153,8 @@ class TogglesLayout(Widget):
       if locked:
         self._locked_toggles.add(param)
 
-      if param in MAZDA_TOGGLES:
-        toggle.set_visible(lambda: ui_state.CP is not None and ui_state.CP.brand == "mazda")
+      if param in mazda_toggles.TOGGLES:
+        toggle.set_visible(mazda_toggles.visible)
       self._toggles[param] = toggle
 
       if param == "TorqueInterceptorEnabled":
