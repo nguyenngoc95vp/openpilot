@@ -91,6 +91,8 @@ HKG_ANGLE_LIMIT_WARNING_NS = 200_000_000
 
 
 class SelfdriveD:
+  mazda_hooks = None  # starpilot/car/mazda/selfdrive_hooks.py, set in __init__ for a Mazda
+
   def __init__(self, CP=None):
     self.params = Params()
 
@@ -215,14 +217,8 @@ class SelfdriveD:
     self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
     self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")
     self.radar_recovery_enabled = self.params.get_bool("RadarRecoveryAlert")
-    self.mazda_tcs_off_alert = self.params.get_bool("MazdaTcsOffAlert")
-    # Mazda hybrid longitudinal: the driver's ACC-master choice (ExperimentalMode) is the planner's mode too
-    # (starpilot/car/mazda/hybrid_buttons.py planner_experimental)
-    from openpilot.starpilot.car.mazda.hybrid_buttons import mazda_hybrid_buttons_active
-    self.mazda_hybrid_long = mazda_hybrid_buttons_active(self.CP)
-    self.mazda_hybrid_choice = self.params.get_bool("ExperimentalMode") if self.mazda_hybrid_long else False
-    from openpilot.starpilot.car.mazda.hybrid_buttons import HornBookmarks
-    self.mazda_horn_bookmarks = HornBookmarks(self.CP.brand == "mazda" and self.params.get_bool("MazdaHornBookmark"))
+    from openpilot.starpilot.car.mazda.selfdrive_hooks import make_selfdrive_hooks
+    self.mazda_hooks = make_selfdrive_hooks(self.CP, self.params)
     self.blindspot_alert_settings = (self.params.get_bool("LoudBlindspotAlert"),
                                     self.params.get_bool("LoudBlindspotAlertWhenDisengaged"))
 
@@ -361,9 +357,8 @@ class SelfdriveD:
         intent=self.aol_last_intent if self.aol_replay else None)
       show_low_speed = self.low_speed_advisory.update(float(CS.vEgo), float(self.CP.minSteerSpeed),
         drive_id=drive_id, eligible=eligible)
-      if self.CP.brand == "mazda" and not self.mazda_tcs_off_alert:
-        # Mazda reports TCS off as espDisabled, which soft-disables; off-road use is legitimate, so it is opt-in
-        car_events = [event for event in car_events if event.name != EventName.espDisabled]
+      if self.mazda_hooks is not None:
+        car_events = self.mazda_hooks.filter_events(car_events)  # TCS off only with MazdaTcsOffAlert
       self.events.add_from_msg([event for event in car_events if event.name != EventName.belowSteerSpeed])
       if show_low_speed:
         self.events.add(EventName.belowSteerSpeed)
@@ -397,9 +392,9 @@ class SelfdriveD:
       if bookmark is None:
         break
       count += 1
-    horn_bookmarks = getattr(self, 'mazda_horn_bookmarks', None)
-    if horn_bookmarks is not None and horn_bookmarks.enabled and self.sm.seen['starpilotCarState']:
-      count += horn_bookmarks.update(self.sm['starpilotCarState'].hornPressed)
+    mazda_hooks = getattr(self, 'mazda_hooks', None)  # Dom's test_bookmarks runs this method on a namespace
+    if mazda_hooks is not None:
+      count += mazda_hooks.horn_bookmarks(self.sm)
     device = self.sm['deviceState']
     if self.bookmarks.update(started=device.started, drive_id=int(device.startedMonoTime), bookmarks=count):
       prime_type = self.params.get("PrimeType")
@@ -2398,9 +2393,9 @@ class SelfdriveD:
         self.publish_axis_proof(CS, source_context=(initial_state, not previous_deferred))
     self.update_alerts(CS)
     self.update_conditional_mode(CS)
-    if self.mazda_hybrid_long:
-      from openpilot.starpilot.car.mazda.hybrid_buttons import planner_experimental
-      self.experimental_mode = planner_experimental(self.experimental_mode, self.mazda_hybrid_choice)
+    if self.mazda_hooks is not None:
+      # Mazda hybrid longitudinal: the driver's ACC-master choice is the planner's mode
+      self.experimental_mode = self.mazda_hooks.planner_mode(self.experimental_mode)
 
     self.publish_selfdriveState(CS, axis_published=axis_published)
 
@@ -2424,9 +2419,8 @@ class SelfdriveD:
       self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
       self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")
       self.radar_recovery_enabled = self.params.get_bool("RadarRecoveryAlert")
-      self.mazda_tcs_off_alert = self.params.get_bool("MazdaTcsOffAlert")
-      if self.mazda_hybrid_long:
-        self.mazda_hybrid_choice = self.params.get_bool("ExperimentalMode")
+      if self.mazda_hooks is not None:
+        self.mazda_hooks.refresh(self.params)
       self.blindspot_alert_settings = (self.params.get_bool("LoudBlindspotAlert"),
                                       self.params.get_bool("LoudBlindspotAlertWhenDisengaged"))
       self.departure_alert_settings = (self.params.get_bool("GreenLightAlert"), self.params.get_bool("LeadDepartingAlert"))
