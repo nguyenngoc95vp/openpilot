@@ -302,28 +302,35 @@ class CarController(CarControllerBase):
     ti_apply_torque = 0
 
     # TI + radar emulation lateral-only: no torque at a standstill (both channels 0 at once, as without latActive: the
-    # panda permits that steering only while moving), and the crawl-speed yield to the driver's hands
-    crawl = self.lat_only_crawl if CC.latActive and not CC.enabled else None
-    if self.lat_only_crawl is not None and (crawl is None or CS.out.standstill):
-      self.lat_only_crawl.active = False
+    # panda permits that steering only while moving), and the crawl-speed yield to the driver's hands. Each CarControl
+    # and CarState field is read once: a pycapnp read costs about 0.4 us on the PC, several times that on the device.
+    lat_active, lat_only, crawl = CC.latActive, None, self.lat_only_crawl
+    if crawl is not None:
+      lat_only = bool(lat_active and not CC.enabled)
+      if not lat_only:
+        crawl.active, crawl = False, None
+      elif CS.out.standstill:
+        crawl.active, lat_active = False, False
 
-    if CC.latActive and not (crawl is not None and CS.out.standstill):
+    if lat_active:
       # calculate steer and also set limits due to driver torque
       new_torque = int(round(CC.actuators.torque * self.ccp.STEER_MAX))
       if self.ti_ceiling_guard is not None:
         # The TI's authority ends at TI_CEILING (values.py), where the torque controller's own limit
         # sits; this catches a request from anywhere else. Before the driver limits, on both channels.
         new_torque = max(-self.ccp.TI_CEILING, min(self.ccp.TI_CEILING, new_torque))
-      if crawl is not None and crawl.update(CS.out.vEgo, CS.out.steeringTorque, self.apply_torque_last):
+      driver_torque = CS.out.steeringTorque
+      if crawl is not None and crawl.update(CS.out.vEgo, driver_torque, self.apply_torque_last):
         new_torque = 0  # before the driver limit, on both channels: the ramps take the command down
       # Lateral-only (always-on-lateral, openpilot not engaged): the lower driver allowance. Only the driver limit
       # differs; the ramps after it are the same, so a switch between the two moves the command by at most one
       # STEER_DELTA_DOWN / STEER_DELTA_UP step per frame.
-      limits = self.ccp_lat_only if self.ccp_lat_only is not None and not CC.enabled else self.ccp
+      limits = (self.ccp_lat_only if self.ccp_lat_only is not None and (not CC.enabled if lat_only is None else lat_only)
+                else self.ccp)
       if _projection is not None:
-        _projection.input(new_torque, self.ccp.STEER_MAX, self.apply_torque_last, CS.out.steeringTorque, limits, limiter='driver')
+        _projection.input(new_torque, self.ccp.STEER_MAX, self.apply_torque_last, driver_torque, limits, limiter='driver')
       apply_torque = apply_driver_steer_torque_limits(new_torque, self.apply_torque_last,
-                                                      CS.out.steeringTorque, limits)
+                                                      driver_torque, limits)
       if self.CP.flags & MazdaSafetyFlags.TORQUE_INTERCEPTOR:
         if CS.ti_lkas_allowed:
           # MoreTore's StarPilot-dev (fe00f46 "fix ti command"): the Torque Interceptor is sent the
@@ -332,7 +339,7 @@ class CarController(CarControllerBase):
           # the TI comes back from DRIVER_OVER or a ramp-down it resumes at the stock command instead
           # of climbing from zero.
           ti_apply_torque = apply_driver_steer_torque_limits(new_torque, self.apply_torque_last,
-                                                             CS.out.steeringTorque, limits)
+                                                             driver_torque, limits)
 
     if self.ti_ceiling_guard is not None:
       # A command held at 800 faulted the TI for ~31 s. The ceiling is 700 now, which never tripped it,
