@@ -90,6 +90,7 @@ class Wire:
   long_allowed: bool = False  # LONG permitted (not requested)
   pandas_heartbeat_lost: bool = False  # in the newest pandaStates only (pandad publishes it before the next wire)
   pandas_faults: tuple = ()
+  inventory: bool = True      # False: the pre-inventory wire (no panda slots, no pandaStates stamp)
 
 
 @dataclass
@@ -112,7 +113,8 @@ class World:
     w = self.wire
     slot = PandaSlot(0, w.serial, model, param, 32, False, w.rx_invalid)
     native = SafetyState(1, True, w.stamp, w.stamp + 200 * MS, model, param, w.allowed, w.long_allowed, w.requested, w.long,
-                         w.serial, SESSION, sourcePandaStatesMonoTime=w.stamp - 3 * MS, pandaInventory=(slot,))
+                         w.serial, SESSION, sourcePandaStatesMonoTime=w.stamp - 3 * MS if w.inventory else 0,
+                         pandaInventory=(slot,) if w.inventory else ())
     wire = messaging.new_message('aolSafetyWire', 0, valid=True, logMonoTime=w.stamp)
     wire.aolSafetyWire = encode_safety(native)
     at, desired, active = self.axis
@@ -479,6 +481,24 @@ def test_the_refusal_must_be_stamped_from_50_ms_before_the_stop_until_the_first_
   later = moved + mazda_aol.STANDSTILL_REFUSAL_AFTER_MOTION_NS
   assert retained(probe, PULL2, later - 100 * MS, later, desired=True) is False
   assert not retained(probe, PULL2, moved - 10 * MS, later + STEP, desired=True)
+
+
+def test_an_earlier_stop_holds_only_refusals_stamped_before_its_motion():
+  # stop A (50 ms), 60 ms of motion, then stop B: at B's first standstill carState a refusal stamped during A is still A's
+  # (an earlier stop whose motion began less than 200 ms ago); one stamped after A's motion and more than 50 ms before B
+  # was produced while the panda saw the car moving: never held; within B's 50 ms lead it is B's own race
+  probe = World(ti_re_cp())
+  probe.run(WARM + [(5, STOPPED, True, (False, False), (False, False), PCM), (6, PULL, True, 'follow', None, PCM)])
+  a_stop, a_moved, b_stop = probe.t - 100 * MS, probe.t - 50 * MS, probe.t + STEP
+  # (stamps off pandad's 100 ms grid: a stamp names one wire, and the stop's own rq0 wire at a_moved - 10 ms was seen)
+  for stamp, held in ((a_stop - 10 * MS, True), (a_moved - 15 * MS, True), (a_moved, False), (a_moved + 5 * MS, False),
+                      (b_stop - 50 * MS, True)):
+    assert retained(probe, STOPPED, stamp, b_stop) is held, (stamp - a_stop) // MS
+
+
+def test_a_wire_without_the_panda_inventory_is_never_held():
+  # the pre-inventory wire carries no panda slots: never held, even with card's last healthy inventory empty as well
+  assert race_retained(inventory=False, feedback={'healthy_inventory': (SERIAL, ())}) is False
 
 
 def test_the_after_motion_bound_is_one_wire_lifetime():
