@@ -239,6 +239,73 @@ def prior_main_off_intent_current(feedback, sm, cp, cs, axis, now_ns, *, latched
               not native.lateralAllowed and not native.longitudinalAllowed)
 
 
+# The TI_RE panda permits lateral-only only while ENGINE_DATA reads moving (mazda_stock_aol.h, vehicle_moving), and it
+# reads that frame 10-25 ms before card's carState: a refusal it decided at the stop can be stamped up to this much
+# before card's first standstill carState (retain_standstill_refusal).
+STANDSTILL_REFUSAL_LEAD_NS = 50_000_000
+# How long after the first moving carState the stop's last refusal may still be the newest wire: one wire lifetime
+# (runtime.SAFETY_MAX_AGE_NS; a constant here, so the frames at speed return before any import).
+STANDSTILL_REFUSAL_AFTER_MOTION_NS = 200_000_000
+
+
+def retain_standstill_refusal(feedback, sm, cp, cs, axis, now_ns, *, current, continuity, latched, producer) -> bool:
+  """TI_RE: a lateral refusal the panda decided while the car stood is not a lost transport (card's
+  TransportPauseFeedback.observe; True keeps the latch for this frame and renews nothing).
+
+  selfdrived withdraws lateral-only at carState's standstill (selfdrive_hooks.LateralOnlyGate), but the panda sees the
+  stop first: a pandad cycle in between writes the old request and publishes it refused (rq1 ok0), before or after
+  selfdrived's withdrawn axis reaches card. A MAIN press at a standstill requests for 300 ms on purpose (the panda's
+  pending MAIN grant needs a request after it) and is refused the same way. Either is held only while the newest wire is
+  such a refusal: stamped from STANDSTILL_REFUSAL_LEAD_NS before the stop's first standstill carState until before its
+  first moving one, with nothing else wrong (MAIN on, cruise off, D, door, belt, CAN, faults, events, the same panda,
+  only LAT requested); the first wire produced after the motion decides as before."""
+  # every call: the current (or last) stop's first standstill carState and the first moving carState after it
+  standstill = cs.standstill
+  standstill_ns, moved_ns = getattr(feedback, 'mazda_standstill_ns', 0), getattr(feedback, 'mazda_moved_ns', 0)
+  if standstill:
+    if not standstill_ns or moved_ns:
+      feedback.mazda_standstill_ns = standstill_ns = now_ns
+      feedback.mazda_moved_ns = moved_ns = 0
+  elif standstill_ns and not moved_ns:
+    feedback.mazda_moved_ns = moved_ns = now_ns
+  if not standstill and not (moved_ns and now_ns - moved_ns <= STANDSTILL_REFUSAL_AFTER_MOTION_NS):
+    return False  # moving (nearly every frame)
+  if (not current or not continuity or not latched or not ti_re_qualified(cp, marked_only=True) or
+      feedback.failed or feedback.paused or feedback.pending_event or feedback.retention_started_ns or
+      feedback.source_retention_started_ns or feedback.longitudinal_cancel_ns):
+    return False
+  from opendbc.car.structs import car
+  from openpilot.cereal import log
+  from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS
+  from openpilot.starpilot.aol.transport_pause import _configured_transport_native
+
+  if (not cs.canValid or cs.canTimeout or cs.steerFaultTemporary or cs.steerFaultPermanent or cs.accFaulted or
+      not cs.cruiseState.available or cs.cruiseState.enabled or cs.gearShifter != car.CarState.GearShifter.drive or
+      cs.doorOpen or cs.seatbeltUnlatched or
+      not feedback.session or str(axis.sessionId) != feedback.session or not producer or
+      str(axis.intentProducerSessionId) != producer or feedback.signature is None or
+      (str(axis.intentProducerSessionId), int(axis.intentIntegrityEpoch)) != feedback.signature[14:16] or
+      str(axis.faultReason) != 'none' or not axis.nativeAcknowledged or axis.lateralActive or
+      axis.desiredLongitudinal or axis.longitudinalActive or
+      not 0 < axis.sourceCarStateMonoTime <= now_ns or now_ns - axis.sourceCarStateMonoTime > AXIS_MAX_AGE_NS):
+    return False
+  event_ns = int(sm.logMonoTime['onroadEvents'])
+  if (not sm.seen['onroadEvents'] or not sm.valid['onroadEvents'] or not sm.alive['onroadEvents'] or
+      not 0 < event_ns <= now_ns or now_ns - event_ns > 1_500_000_000 or
+      any(event.immediateDisable or event.softDisable or event.userDisable and
+          event.name not in (log.OnroadEvent.EventName.pcmDisable, log.OnroadEvent.EventName.pedalPressed)
+          for event in sm['onroadEvents'])):
+    return False
+  # rx, heartbeat and blocking faults still exclude it; only the lateral refusal is allowed
+  native = _configured_transport_native(sm, cp, feedback.session, now_ns, allow_restricted_lateral=True)
+  if (native is None or not native.pandaInventory or not native.requestedLateral or native.lateralAllowed or
+      native.requestedLongitudinal or native.longitudinalAllowed or
+      (native.pandaSerial, tuple(slot.hardwareSerial for slot in native.pandaInventory)) != feedback.healthy_inventory):
+    return False
+  stamp = int(native.observedMonoTime)
+  return bool(stamp >= standstill_ns - STANDSTILL_REFUSAL_LEAD_NS and (not moved_ns or stamp < moved_ns))
+
+
 def physical_cancel_lateral_allowed(cp, cs, intent, native, *, settings, previous,
                                     source_ns, now_ns, axis_session_id) -> bool:
   """Let the mapped intent owner apply Cancel while retaining a granted LAT axis."""

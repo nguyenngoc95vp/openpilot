@@ -1,0 +1,455 @@
+"""TI_RE (safety param 265): card keeps the latch through a lateral refusal the panda decided while the car stood
+(starpilot/car/mazda/aol.retain_standstill_refusal, called from TransportPauseFeedback.observe).
+
+The panda permits lateral-only only while ENGINE_DATA reads moving (mazda_stock_aol.h) and sees each frame 10-25 ms
+before card's carState. selfdrived withdraws lateral-only at carState's standstill, so a pandad cycle in between writes the
+old request and publishes it refused (rq1 ok0), before or after the withdrawn axis reaches card (the stop-instant race).
+A MAIN press at a standstill requests for 300 ms on purpose (the panda's pending MAIN grant needs a later request) and is
+refused the same way. caa35bfac reset the latch on both (transport_pause.py, the not-baseline branch, then `failed`).
+
+Realistic stamps (logs/tools/zs/zs_stop_probe.py): selfdrived's axis every 10 ms card step, pandad's wire every 100 ms
+(the newest wire stays the newest until the next one), the real TransportPauseFeedback.observe, the Mazda native
+rejection (vehicle.native_latch_rejected) and missing-grant observation (stock_aol.native_observation) as card.py runs
+them, and for the MAIN press the real MazdaStockCardIntent."""
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from unittest.mock import patch
+
+import pytest
+
+from opendbc.car import gen_empty_fingerprint, structs
+from opendbc.car.mazda.interface import CarInterface
+from opendbc.car.mazda.stock_aol import native_observation, temporary_restriction
+from opendbc.car.mazda.values import CAR
+from openpilot.cereal import log, messaging
+from openpilot.selfdrive.selfdrived.events import Events
+from openpilot.starpilot.aol.intent import AolSettings
+from openpilot.starpilot.aol.runtime import SAFETY_MAX_AGE_NS
+from openpilot.starpilot.aol.transport_pause import TransportPauseFeedback
+from openpilot.starpilot.aol.vehicle import native_latch_rejected
+from openpilot.starpilot.aol.wire import PandaSlot, SafetyState, encode_safety
+from openpilot.starpilot.car.mazda import aol as mazda_aol
+from openpilot.starpilot.car.mazda.stock_intent import MazdaStockCardIntent
+from openpilot.starpilot.car.mazda.tests.test_main_startup import ti_re_cp
+
+EventName = log.OnroadEvent.EventName
+MS = 1_000_000
+STEP = 10 * MS
+NOW = 10_000_000_000
+PRODUCER, SESSION, SERIAL = 'mazda-card', 'mazda-axis', 'mazda-panda'
+PCM = (EventName.pcmDisable,)  # every frame the car's cruise is off (car_events.py)
+
+
+def cs_of(v, *, standstill=False, gear='drive', door=False, brake=False, belt=False, main=True, **fields):
+  cs = structs.CarState(canValid=True, gearShifter=gear, vEgo=v, standstill=standstill, doorOpen=door, brakePressed=brake,
+                        seatbeltUnlatched=belt, **fields)
+  cs.cruiseState.available = main
+  return cs
+
+
+MOVING, STOPPED = cs_of(5.0), cs_of(0., standstill=True, brake=True)
+PULL, PULL2 = cs_of(0.27), cs_of(0.6)
+
+
+@contextmanager
+def retention_results(enabled=True):
+  """What the Mazda retention returned at each call (the call site imports it from the module on every call)."""
+  results = []
+  original = mazda_aol.retain_standstill_refusal
+
+  def spy(*args, **kwargs):
+    result = original(*args, **kwargs) if enabled else False
+    results.append(result)
+    return result
+  with patch.object(mazda_aol, 'retain_standstill_refusal', spy):
+    yield results
+
+
+class Peers:
+  def __init__(self, messages):
+    self.messages = {m.which(): m for m in messages}
+    self.logMonoTime = {n: int(m.logMonoTime) for n, m in self.messages.items()}
+    self.seen = dict.fromkeys(self.messages, True)
+    self.valid = dict(self.seen)
+    self.alive = dict(self.seen)
+
+  def __getitem__(self, name):
+    return getattr(self.messages[name], name)
+
+
+@dataclass
+class Wire:
+  stamp: int
+  requested: bool
+  allowed: bool
+  long: bool = False          # LONG requested (and refused) as well
+  serial: str = SERIAL
+  rx_invalid: bool = False
+
+
+@dataclass
+class World:
+  """card at 100 Hz: selfdrived's newest axis (from the same step), pandad's newest wire (10 Hz)."""
+  cp: object
+  t: int = NOW
+  seq: int = 0
+  wire: Wire = field(default_factory=lambda: Wire(NOW, False, False))
+  axis: tuple = (NOW, False, False)
+  log: list = field(default_factory=list)
+
+  def __post_init__(self):
+    self.f = TransportPauseFeedback(self.cp)
+    self.pending_since = 0
+
+  def sm(self, events):
+    cfg = self.cp.safetyConfigs[0]
+    model, param = int(cfg.safetyModel.raw), int(cfg.safetyParam)
+    w = self.wire
+    slot = PandaSlot(0, w.serial, model, param, 32, False, w.rx_invalid)
+    native = SafetyState(1, True, w.stamp, w.stamp + 200 * MS, model, param, w.allowed, False, w.requested, w.long,
+                         w.serial, SESSION, sourcePandaStatesMonoTime=w.stamp - 3 * MS, pandaInventory=(slot,))
+    wire = messaging.new_message('aolSafetyWire', 0, valid=True, logMonoTime=w.stamp)
+    wire.aolSafetyWire = encode_safety(native)
+    at, desired, active = self.axis
+    axis = messaging.new_message('aolAxisState', valid=True, logMonoTime=at)
+    a = axis.aolAxisState
+    a.sessionId = a.faultSessionId = SESSION
+    a.sequence, a.qualified, a.faultReason = self.seq, True, 'none'
+    a.observedMonoTime, a.sourceCarStateMonoTime, a.validUntilMonoTime = at, at - 2 * MS, at + 30 * MS
+    a.intentProducerSessionId, a.intentIntegrityEpoch = PRODUCER, 1
+    a.faultEventMonoTime = at
+    a.desiredLateral, a.lateralActive, a.nativeAcknowledged = desired, active, True
+    a.mode = 'lateralOnly' if active else 'off'
+    pandas = messaging.new_message('pandaStates', 1, valid=True, logMonoTime=w.stamp - 3 * MS)
+    p = pandas.pandaStates[0]
+    p.safetyModel, p.safetyParam, p.alternativeExperience = cfg.safetyModel, cfg.safetyParam, 32
+    p.safetyRxChecksInvalid = w.rx_invalid
+    built = Events()
+    for name in events:
+      built.add(name)
+    msg = built.to_msg()
+    onroad = messaging.new_message('onroadEvents', len(msg), valid=True, logMonoTime=at)
+    onroad.onroadEvents = msg
+    return Peers([wire.as_reader(), axis.as_reader(), pandas.as_reader(), onroad.as_reader()]), native
+
+  def card(self, cs, latched, events, main_arm_ns=0):
+    """One card step as card.py runs it: (transport reset, native rejection, missing grant)."""
+    sm, native = self.sm(events)
+    reader = cs.as_reader()
+    reset = self.f.observe(sm, self.cp, reader, self.t, latched=latched, intent_producer_session=PRODUCER,
+                           main_arm_ns=main_arm_ns)
+    rejected = native_latch_rejected(self.cp, native, state=reader)
+    self.pending_since, _, lost = native_observation(native, latched=latched, panda_ready=True,
+                                                     restricted=temporary_restriction(self.cp, reader), now_ns=self.t,
+                                                     pending_since_ns=self.pending_since)
+    return bool(reset), bool(rejected), bool(lost and latched)
+
+  def run(self, phases):
+    """phases: (n steps, carState, latched, axis (desired, active) | 'follow' | None (kept), wire (rq, ok) at the next
+    100 ms boundary | ('now', rq, ok) at once | None, events[, wire extras]). Returns (t, newest wire's stamp, outcome)
+    of every step that would clear the latch."""
+    cleared = []
+    for n, cs, latched, axis, wire, events, *extra in phases:
+      extra = extra[0] if extra else {}
+      for i in range(n):
+        self.t += STEP
+        if axis is not None:
+          self.seq += 1
+          desired, active = (True, None) if axis == 'follow' else axis
+          if active is None:  # lateral active once the newest wire grants it
+            active = desired and self.wire.requested and self.wire.allowed
+          self.axis = (self.t, desired, active)
+        if isinstance(wire, tuple) and wire and wire[0] == 'now':
+          if i == 0:
+            self.wire = Wire(self.t, wire[1], wire[2], **extra)
+        elif wire is not None and (self.t - NOW) % (100 * MS) == 0:
+          self.wire = Wire(self.t, wire[0], wire[1], **extra)
+        outcome = self.card(cs, latched, events)
+        if any(outcome):
+          cleared.append((self.t, self.wire.stamp, outcome))
+        self.log.append(outcome)
+    return cleared
+
+
+WARM = [
+  (5, MOVING, False, (False, False), (False, False), PCM),
+  (10, MOVING, True, (True, False), (False, False), PCM),
+  (100, MOVING, True, (True, None), (True, True), PCM),     # granted: lateral-only steering at 5 m/s
+]
+
+
+def race_after_steering(first_axis, cs=STOPPED, events=PCM, **extra):
+  """Lateral-only steering into a stop: the panda refuses at once (the race); selfdrived's axis either still asks in
+  that step (the old axis) or is already withdrawn; then the stop with rq0 wires and the pull-away."""
+  return WARM + [
+    (1, cs, True, first_axis, ('now', True, False), events, extra),
+    (9, cs, True, (False, False), None, events),
+    (200, cs, True, (False, False), (False, False), events),
+    (5, PULL, True, 'follow', None, PCM),
+    (30, PULL2, True, 'follow', (True, True), PCM),
+  ]
+
+
+@pytest.mark.parametrize('first_axis', ((True, True), (False, False)), ids=('axis_still_asking', 'axis_withdrawn_first'))
+def test_the_stop_instant_race_keeps_the_latch_in_both_orderings(first_axis):
+  w = World(ti_re_cp())
+  with retention_results() as held:
+    assert w.run(race_after_steering(first_axis)) == []
+  assert sum(held) >= 9  # the refusal stayed the newest wire for about 100 ms
+  assert not w.f.failed and w.f.lateral_only_baseline  # granted again at the pull-away
+
+
+def test_the_same_race_reset_the_latch_before_this_change():
+  # caa35bfac's behaviour, for the record (logs/tools/zs/zs_retention_probe_caa35bfac_tree.txt P2, P3)
+  for first_axis in ((True, True), (False, False)):
+    w = World(ti_re_cp())
+    with retention_results(enabled=False):
+      assert w.run(race_after_steering(first_axis))
+    assert w.f.failed
+
+
+def test_the_race_refusal_landing_after_the_withdrawn_axis_keeps_the_latch():
+  w = World(ti_re_cp())
+  assert w.run(WARM + [
+    (1, STOPPED, True, (False, False), None, PCM),                   # the axis withdrawn, newest wire: the last grant
+    (10, STOPPED, True, (False, False), ('now', True, False), PCM),  # then the refusal of the old request
+    (200, STOPPED, True, (False, False), (False, False), PCM),
+    (5, PULL, True, 'follow', None, PCM),
+    (30, PULL2, True, 'follow', (True, True), PCM),
+  ]) == []
+
+
+def test_an_80_ms_blip_stop_with_a_race_refusal_and_motion_while_it_is_still_the_newest_wire():
+  w = World(ti_re_cp())
+  assert w.run(WARM + [
+    (1, STOPPED, True, (True, True), ('now', True, False), PCM),
+    (7, STOPPED, True, (False, False), None, PCM),
+    (2, PULL, True, 'follow', None, PCM),   # moving again: the axis asks, the newest wire is the refusal
+    (30, PULL2, True, 'follow', (True, True), PCM),
+  ]) == []
+
+
+MAIN_PRESS = [
+  (20, STOPPED, False, (False, False), (False, False), PCM),   # idle at a standstill
+  (25, STOPPED, True, (True, False), (True, False), PCM),      # armed: selfdrived asks, the panda acks and refuses
+]
+AFTER_PRESS = [
+  (10, STOPPED, True, (False, False), None, PCM),              # withdrawn after the window, newest wire: the refusal
+  (100, STOPPED, True, (False, False), (False, False), PCM),
+  (5, PULL, True, 'follow', None, PCM),
+  (30, PULL2, True, 'follow', (True, True), PCM),
+]
+
+
+def test_a_main_press_at_a_standstill_keeps_the_latch_through_the_acknowledgement_refusals():
+  w = World(ti_re_cp())
+  assert w.run(MAIN_PRESS + AFTER_PRESS) == []
+  assert w.f.lateral_only_baseline
+
+
+def test_a_pull_away_150_ms_after_the_press_with_the_refusal_still_the_newest_wire():
+  w = World(ti_re_cp())
+  assert w.run([MAIN_PRESS[0], (15, STOPPED, True, (True, False), (True, False), PCM),
+                (5, PULL, True, 'follow', None, PCM),
+                (30, PULL2, True, 'follow', (True, True), PCM)]) == []
+
+
+def test_a_refusal_from_a_wire_produced_after_the_motion_resets_at_once():
+  # the token was lost at the stop: the first wire produced while moving refuses; card resets then, not later
+  w = World(ti_re_cp())
+  cleared = w.run(WARM + [
+    (5, STOPPED, True, (False, False), None, PCM),
+    (100, STOPPED, True, (False, False), (False, False), PCM),
+    (5, PULL, True, 'follow', None, PCM),
+  ])
+  assert cleared == []
+  pull_away = w.t - 4 * STEP
+  cleared = w.run([(30, PULL2, True, 'follow', (True, False), PCM)])
+  t, wire_stamp, (reset, _, _) = cleared[0]
+  assert reset and t == wire_stamp > pull_away  # the step the refused wire arrived
+  assert w.f.failed
+
+
+NEGATIVES = {
+  # case: (carState at the stop, events, wire extras)
+  'immediate_disable': (STOPPED, (*PCM, EventName.canBusMissing), {}),
+  'soft_disable': (STOPPED, (*PCM, EventName.steerTempUnavailable), {}),
+  'button_cancel': (STOPPED, (*PCM, EventName.buttonCancel), {}),
+  'door': (cs_of(0., standstill=True, door=True), PCM, {}),
+  'belt': (cs_of(0., standstill=True, belt=True), PCM, {}),
+  'reverse': (cs_of(0., standstill=True, gear='reverse'), PCM, {}),
+  'park': (cs_of(0., standstill=True, gear='park'), PCM, {}),
+  'main_off': (cs_of(0., standstill=True, main=False), PCM, {}),
+  'can_timeout': (cs_of(0., standstill=True, canTimeout=True), PCM, {}),
+  'steer_fault': (cs_of(0., standstill=True, steerFaultTemporary=True), PCM, {}),
+  'acc_fault': (cs_of(0., standstill=True, accFaulted=True), PCM, {}),
+  'long': (STOPPED, PCM, {'long': True}),
+  'other_panda': (STOPPED, PCM, {'serial': 'another-panda'}),
+  'rx_invalid': (STOPPED, PCM, {'rx_invalid': True}),
+}
+
+
+@pytest.mark.parametrize('case', sorted(NEGATIVES))
+def test_a_race_refusal_with_anything_else_wrong_still_resets(case):
+  """Never held by the retention: card resets exactly as it did before it."""
+  cs, events, extra = NEGATIVES[case]
+  phases = WARM + [(1, cs, True, (False, False), ('now', True, False), events, extra),
+                   (9, cs, True, (False, False), None, events)]
+  logs = []
+  for enabled in (True, False):
+    w = World(ti_re_cp())
+    with retention_results(enabled) as held:
+      cleared = w.run(phases)
+    assert not any(held), case
+    assert cleared and w.f.failed, case
+    logs.append(w.log)
+  assert logs[0] == logs[1], case
+
+
+def test_a_refusal_while_creeping_without_a_stop_is_left_to_doms_stop_retention():
+  # unchanged from caa35bfac: Dom's _angle_stop_intent_current holds it below 3 m/s with a lateral baseline
+  w = World(ti_re_cp())
+  with retention_results() as held:
+    assert w.run(WARM + [(30, cs_of(1.5), True, 'follow', (True, False), PCM)]) == []
+  assert not any(held)
+
+
+def retained(probe, cs, stamp, now, *, desired=False):
+  probe.wire = Wire(stamp, True, False)
+  probe.axis = (now, desired, False)
+  sm, _ = probe.sm(PCM)
+  return mazda_aol.retain_standstill_refusal(probe.f, sm, probe.cp, cs.as_reader(), sm['aolAxisState'], now,
+                                             current=True, continuity=True, latched=True, producer=PRODUCER)
+
+
+def test_the_refusal_must_be_stamped_from_50_ms_before_the_stop_until_the_first_motion():
+  cp = ti_re_cp()
+  assert mazda_aol.STANDSTILL_REFUSAL_LEAD_NS == 50 * MS
+  for lead, held in ((50, True), (60, False)):
+    probe = World(cp)
+    probe.run(WARM)
+    first_standstill = probe.t + STEP
+    assert retained(probe, STOPPED, first_standstill - lead * MS, first_standstill) is held, lead
+  # after a stop: a wire stamped at or after the first moving carState was produced after the panda saw the motion
+  probe = World(cp)
+  probe.run(WARM + [(20, STOPPED, True, (False, False), (False, False), PCM)])
+  moved = probe.t + STEP
+  assert retained(probe, PULL, moved - 10 * MS, moved, desired=True)
+  assert not retained(probe, PULL, moved, moved, desired=True)
+  # and from 200 ms after the motion the stop's refusal is not looked at any more
+  later = moved + mazda_aol.STANDSTILL_REFUSAL_AFTER_MOTION_NS
+  assert retained(probe, PULL2, later - 100 * MS, later, desired=True) is False
+  assert not retained(probe, PULL2, moved - 10 * MS, later + STEP, desired=True)
+
+
+def test_the_after_motion_bound_is_one_wire_lifetime():
+  assert mazda_aol.STANDSTILL_REFUSAL_AFTER_MOTION_NS == SAFETY_MAX_AGE_NS
+
+
+def test_frames_at_speed_return_after_the_bookkeeping():
+  # card calls it on nearly every Mazda frame: moving and no stop in the last 200 ms, nothing but the bookkeeping runs
+  w = World(ti_re_cp())
+  w.run(WARM)
+  sm, _ = w.sm(PCM)
+  with patch.object(mazda_aol, 'ti_re_qualified', side_effect=AssertionError('evaluated at speed')):
+    assert not mazda_aol.retain_standstill_refusal(w.f, sm, w.cp, MOVING.as_reader(), sm['aolAxisState'], w.t,
+                                                   current=True, continuity=True, latched=True, producer=PRODUCER)
+  assert getattr(w.f, 'mazda_standstill_ns', 0) == 0
+
+
+def stock_cp():
+  stock = CarInterface.get_params(CAR.MAZDA_CX9_2021, gen_empty_fingerprint(), [], False, False, False)
+  stock.alternativeExperience = 32
+  return stock
+
+
+def other_brand_cp(brand):
+  if brand == 'gm':
+    from opendbc.car.gm.tests.test_bolt_volt_configurations import ordinary_params
+    from opendbc.car.gm.values import CAR as GM
+    cp = ordinary_params(GM.CHEVROLET_VOLT_ASCM, alpha=True, sascm=True, radar=True)
+  else:
+    from opendbc.car.subaru.interface import CarInterface as SubaruInterface
+    from opendbc.car.subaru.values import CAR as SUBARU
+    cp = SubaruInterface.get_params(SUBARU.SUBARU_IMPREZA, gen_empty_fingerprint(), [], False, False, False)
+  cp.alternativeExperience = 32
+  return cp
+
+
+SEQUENCES = {
+  'race_axis_still_asking': lambda: race_after_steering((True, True)),
+  'race_axis_withdrawn_first': lambda: race_after_steering((False, False)),
+  'main_press': lambda: MAIN_PRESS + AFTER_PRESS,
+}
+
+
+@pytest.mark.parametrize('sequence', sorted(SEQUENCES))
+@pytest.mark.parametrize('car', ('param0', 'gm', 'subaru'))
+def test_other_cars_behave_as_before(car, sequence):
+  """param 0 and other brands: every step exactly as with the Mazda retention switched off (caa35bfac's behaviour)."""
+  cp = stock_cp() if car == 'param0' else other_brand_cp(car)
+  runs = []
+  for enabled in (True, False):
+    w = World(cp)
+    with retention_results(enabled) as held:
+      w.run(SEQUENCES[sequence]())
+    assert not any(held)
+    assert bool(held) is (car == 'param0')  # only a Mazda reaches the call site
+    runs.append((w.log, w.f.failed, w.f.paused, w.f.lateral_only_baseline, w.f.session, w.f.signature))
+  assert runs[0] == runs[1]
+
+
+class Pipeline:
+  """card.py's per-frame order for the Mazda intent: the transport feedback, the native observation and rejection, then
+  the intent with the fault and the rejection (test_main_startup.Card plus TransportPauseFeedback)."""
+  def __init__(self, cp):
+    self.world = World(cp)
+    self.intent = MazdaStockCardIntent(cp, AolSettings(True, 0., 0, 0, (0, 0, 0), (0, 0, 0)))
+    self.cleared = []
+
+  def run(self, n, cs, *, axis, wire, events=PCM):
+    w = self.world
+    for _ in range(n):
+      w.t += STEP
+      latched = self.intent.allowed_latch
+      a = axis(latched) if callable(axis) else axis
+      if a is not None:
+        w.seq += 1
+        desired, active = a
+        w.axis = (w.t, desired, desired and w.wire.requested and w.wire.allowed if active is None else active)
+      if wire is not None and (w.t - NOW) % (100 * MS) == 0:
+        rq, ok = wire(latched) if callable(wire) else wire
+        w.wire = Wire(w.t, rq, ok)
+      main_arm_ns = getattr(self.intent, 'main_arm_ns', 0) or self.intent.physical_arm_ns
+      reset, rejected, lost = w.card(cs, latched, events, main_arm_ns=main_arm_ns)
+      self.intent.update(cs.as_reader(), fault_active=True if (reset or lost) else None, now_ns=w.t,
+                         native_rejection_ns=w.wire.stamp if rejected else 0)
+      if latched and not self.intent.allowed_latch:
+        self.cleared.append((w.t, self.intent.latch_clear_reason))
+    return self.intent.allowed_latch
+
+
+def test_card_pipeline_main_press_at_a_standstill_then_a_stop_and_the_pull_away():
+  card = Pipeline(ti_re_cp())
+  stopped = cs_of(0., standstill=True, brake=True)
+  off = cs_of(0., standstill=True, brake=True, main=False)
+  # MAIN on at a standstill (the startup arm waits for motion), then off and on again: the driver's press
+  assert not card.run(30, stopped, axis=(False, False), wire=(False, False))
+  assert not card.run(30, off, axis=(False, False), wire=(False, False), events=(EventName.wrongCarMode,))
+  # the press: selfdrived asks for 300 ms (its gate's arm window), the panda acknowledges its pending grant and
+  # refuses (standstill)
+  assert card.run(30, stopped, axis=lambda latched: (latched, False), wire=lambda latched: (latched, False))
+  assert card.intent.physical_arm_ns
+  assert card.world.wire.requested and not card.world.wire.allowed
+  # then the 5 s stop with nothing requested, and the pull-away: granted at the motion, the latch kept throughout
+  assert card.run(500, stopped, axis=(False, False), wire=(False, False))
+  assert card.run(5, PULL, axis=(True, None), wire=None)
+  assert card.run(30, PULL2, axis=(True, None), wire=(True, True))
+  assert card.world.axis[2] and card.cleared == []
+  # before this change the acknowledgement refusals reset the fresh arm at the stop
+  card = Pipeline(ti_re_cp())
+  with retention_results(enabled=False):
+    card.run(30, stopped, axis=(False, False), wire=(False, False))
+    card.run(30, off, axis=(False, False), wire=(False, False), events=(EventName.wrongCarMode,))
+    card.run(30, stopped, axis=lambda latched: (latched, False), wire=lambda latched: (latched, False))
+  assert card.cleared and card.cleared[0][1] == 'disarming_fault'

@@ -1394,6 +1394,13 @@ class TransportPauseFeedback:
             latched=latched, main_arm_ns=main_arm_ns, producer=intent_producer_session):
           self.sequence, self.signature = int(axis.sequence), signature
           return False
+      if cp.brand == 'mazda':
+        # the TI_RE panda's lateral refusal at a standstill (the stop-instant race, a MAIN press at a standstill)
+        from openpilot.starpilot.car.mazda.aol import retain_standstill_refusal
+        if retain_standstill_refusal(self, sm, cp, cs, axis, now_ns, current=current, continuity=continuity,
+            latched=latched, producer=intent_producer_session):
+          self.sequence, self.signature = int(axis.sequence), signature
+          return False
       if cp.brand == 'gm' and current and continuity and latched:
         from openpilot.starpilot.car.gm.aol import cold_gm_main_intent_current
         native = (_healthy_transport_native(sm, cp, cs, str(axis.sessionId), now_ns)
