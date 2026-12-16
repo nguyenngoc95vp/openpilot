@@ -2,6 +2,7 @@ from opendbc.car import structs
 from opendbc.car.mazda.stock_aol import TI_RE_SAFETY_PARAM, qualified, temporary_restriction, ti_re_qualified
 from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.aol.policy import AolVehiclePolicy
+from openpilot.starpilot.aol.wire import SAFETY_SERVICE, decode_safety
 from openpilot.starpilot.car.mazda.stock_intent import MazdaStockCardIntent
 
 
@@ -260,7 +261,12 @@ def retain_standstill_refusal(feedback, sm, cp, cs, axis, now_ns, *, current, co
   first moving one (this stop, or one whose motion began less than STANDSTILL_REFUSAL_AFTER_MOTION_NS ago: ENGINE_DATA
   can flicker at its 0.84 km/h floor, so the car can stop again before pandad's next wire), with nothing else wrong
   (MAIN on, cruise off, D, door, belt, CAN, faults, events, the same panda, only LAT requested); the first wire produced
-  after the motion decides as before."""
+  after the motion decides as before.
+
+  card calls this on every frame and meets each wire about ten times (pandad writes at 10 Hz). At a stop nearly every wire
+  is not a lateral-only refusal (the request withdrawn; at an engaged stop granted, or LONG) and can never be held: such a
+  wire is decoded once and its stamp ends the calls that meet it again, before the CarParams, carState, axis and panda
+  checks."""
   # every call: the current (or last) stop's first standstill carState and the first moving carState after it, and the
   # stops before it whose motion began less than STANDSTILL_REFUSAL_AFTER_MOTION_NS ago
   standstill = cs.standstill
@@ -277,9 +283,23 @@ def retain_standstill_refusal(feedback, sm, cp, cs, axis, now_ns, *, current, co
     feedback.mazda_moved_ns = moved_ns = now_ns
   if not standstill and not (moved_ns and now_ns - moved_ns <= STANDSTILL_REFUSAL_AFTER_MOTION_NS):
     return False  # moving (nearly every frame)
-  if (not current or not continuity or not latched or not ti_re_qualified(cp, marked_only=True) or
+  if (not current or not continuity or not latched or
       feedback.failed or feedback.paused or feedback.pending_event or feedback.retention_started_ns or
       feedback.source_retention_started_ns or feedback.longitudinal_cancel_ns):
+    return False
+  # the newest wire: only a lateral-only refusal goes on (_configured_transport_native below validates the same wire)
+  try:
+    wire_ns = int(sm.logMonoTime[SAFETY_SERVICE])
+    if wire_ns == getattr(feedback, 'mazda_other_wire_ns', None):
+      return False
+    wire = decode_safety(sm[SAFETY_SERVICE])
+  except (AttributeError, KeyError, TypeError, ValueError):
+    return False
+  if (wire is None or not wire.pandaInventory or not wire.requestedLateral or wire.lateralAllowed or
+      wire.requestedLongitudinal or wire.longitudinalAllowed):
+    feedback.mazda_other_wire_ns = wire_ns
+    return False
+  if not ti_re_qualified(cp, marked_only=True):
     return False
   from opendbc.car.structs import car
   from openpilot.cereal import log
@@ -303,10 +323,10 @@ def retain_standstill_refusal(feedback, sm, cp, cs, axis, now_ns, *, current, co
           event.name not in (log.OnroadEvent.EventName.pcmDisable, log.OnroadEvent.EventName.pedalPressed)
           for event in sm['onroadEvents'])):
     return False
-  # rx, heartbeat and blocking faults still exclude it; only the lateral refusal is allowed
+  # the same wire, validated: session, age, pandaStates; rx, heartbeat and blocking faults still exclude it, only the
+  # lateral refusal is allowed
   native = _configured_transport_native(sm, cp, feedback.session, now_ns, allow_restricted_lateral=True)
-  if (native is None or not native.pandaInventory or not native.requestedLateral or native.lateralAllowed or
-      native.requestedLongitudinal or native.longitudinalAllowed or
+  if (native is None or
       (native.pandaSerial, tuple(slot.hardwareSerial for slot in native.pandaInventory)) != feedback.healthy_inventory):
     return False
   stamp = int(native.observedMonoTime)

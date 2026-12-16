@@ -11,6 +11,7 @@ Realistic stamps (logs/tools/zs/zs_stop_probe.py): selfdrived's axis every 10 ms
 (the newest wire stays the newest until the next one), the real TransportPauseFeedback.observe, the Mazda native
 rejection (vehicle.native_latch_rejected) and missing-grant observation (stock_aol.native_observation) as card.py runs
 them, and for the MAIN press the real MazdaStockCardIntent."""
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from unittest.mock import patch
@@ -23,6 +24,7 @@ from opendbc.car.mazda.stock_aol import native_observation, temporary_restrictio
 from opendbc.car.mazda.values import CAR
 from openpilot.cereal import log, messaging
 from openpilot.selfdrive.selfdrived.events import Events
+from openpilot.starpilot.aol import transport_pause
 from openpilot.starpilot.aol.intent import AolSettings
 from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS, SAFETY_MAX_AGE_NS
 from openpilot.starpilot.aol.transport_pause import TransportPauseFeedback
@@ -492,6 +494,76 @@ def test_frames_at_speed_return_after_the_bookkeeping():
     assert not mazda_aol.retain_standstill_refusal(w.f, sm, w.cp, MOVING.as_reader(), sm['aolAxisState'], w.t,
                                                    current=True, continuity=True, latched=True, producer=PRODUCER)
   assert getattr(w.f, 'mazda_standstill_ns', 0) == 0
+
+
+@contextmanager
+def retention_calls():
+  """What the retention itself calls, counted only inside it: the wire decode, the CarParams check, the full validation
+  (observe calls the same validation for itself)."""
+  counts, inside = Counter(), [False]
+  original = mazda_aol.retain_standstill_refusal
+
+  def retention(*args, **kwargs):
+    inside[0] = True
+    try:
+      return original(*args, **kwargs)
+    finally:
+      inside[0] = False
+
+  def counted(name, fn):
+    def wrapper(*args, **kwargs):
+      counts[name] += inside[0]
+      return fn(*args, **kwargs)
+    return wrapper
+  with patch.object(mazda_aol, 'retain_standstill_refusal', retention), \
+       patch.object(mazda_aol, 'decode_safety', counted('decode', getattr(mazda_aol, 'decode_safety', None)), create=True), \
+       patch.object(mazda_aol, 'ti_re_qualified', counted('cp', mazda_aol.ti_re_qualified)), \
+       patch.object(transport_pause, '_configured_transport_native',
+                    counted('validate', transport_pause._configured_transport_native)):
+    yield counts
+
+
+@pytest.mark.parametrize('stop', ('lateral_only', 'engaged'))
+def test_a_stop_decodes_each_wire_once_and_validates_none_that_cannot_be_held(stop):
+  """card calls the retention on every frame of a stop, about ten times per wire. At a lateral-only stop every wire after
+  the withdrawal requests nothing, at an engaged stop each is granted and asks LONG: neither can be held, so each is
+  decoded once and never reaches the CarParams check or the full validation (caf12f78e ran both on every frame of a
+  lateral-only stop and the CarParams check on every frame of an engaged one)."""
+  w = World(ti_re_cp())
+  w.run(WARM)
+  phase = ((200, STOPPED, True, (False, False), (False, False), PCM) if stop == 'lateral_only' else
+           (200, cs_with(cruise_enabled=True), True, (True, True), (True, True), (), {'long': True, 'long_allowed': True}))
+  with retention_calls() as counts, retention_results() as held:
+    w.run([phase])
+  assert len(held) == 200 and not any(held)
+  assert counts['cp'] == 0 and counts['validate'] == 0, counts
+  assert 0 < counts['decode'] <= 21, counts  # the newest wire when the stop began, then one every 100 ms
+
+
+def test_the_race_still_takes_the_full_path_on_every_frame():
+  w = World(ti_re_cp())
+  with retention_calls() as counts, retention_results() as held:
+    assert w.run(race_after_steering((False, False))) == []
+  assert sum(held) >= 9 and counts['validate'] >= sum(held) and counts['cp'] >= sum(held)
+
+
+@pytest.mark.parametrize('case', ['race_axis_still_asking', 'race_axis_withdrawn_first', 'main_press', *CHATTER])
+def test_the_wire_stamp_shortcut_never_changes_an_answer(case):
+  """The same steps with the remembered stamp forgotten before every call (each wire decoded on every frame)."""
+  phases = SEQUENCES[case]() if case in SEQUENCES else chatter(*CHATTER[case])
+  runs = []
+  for forget in (False, True):
+    original = mazda_aol.retain_standstill_refusal
+
+    def retention(feedback, *args, _original=original, _forget=forget, **kwargs):
+      if _forget:
+        vars(feedback).pop('mazda_other_wire_ns', None)
+      return _original(feedback, *args, **kwargs)
+    w = World(ti_re_cp())
+    with patch.object(mazda_aol, 'retain_standstill_refusal', retention), retention_results() as held:
+      cleared = w.run(phases)
+    runs.append((cleared, held, w.log, w.f.failed, w.f.lateral_only_baseline))
+  assert runs[0] == runs[1]
 
 
 def stock_cp():
