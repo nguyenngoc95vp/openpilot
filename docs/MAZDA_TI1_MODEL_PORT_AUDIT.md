@@ -89,3 +89,36 @@ These changes have been written to the isolated GitHub branch, but the full Pyth
 2. Audit and selectively port Sentry/V-ASM and navigation integrations that do not alter vehicle control.
 3. Review lane-centering, longitudinal/force-stop, DBC/CAN and panda safety changes separately against Mazda CX-8 + TI1; port only changes with verified compatibility and tests.
 4. Keep model platform migration separate until a complete v25 Tinygrad/compiler/runtime/artifact set is available.
+
+## Navigation port update — 2026-12-16
+
+A separate navigation tranche has now been copied from StarPilot-dev:
+
+- `starpilot/navigation/destination_store.py`
+- `starpilot/navigation/mapd_wrapper.py`
+- `starpilot/navigation/navigationd.py`
+- `starpilot/navigation/route_engine.py`
+- Navigation settings and on-road card UI
+- Navigation daemon/UI tests
+
+This is navigation data, route handling, and display integration. It has not been represented as a validated autonomous steering feature.
+
+## Driving-control / DBC compatibility audit
+
+The source branch is not a safe drop-in for the Mazda TI1 target:
+
+- `selfdrive/controls/controlsd.py` differs substantially. The target contains Mazda-specific steer-limit reclassification and TI-related lateral/longitudinal activation logic absent from the source version.
+- `selfdrive/controls/lib/longitudinal_planner.py` and `longitudinal_mpc_lib/long_mpc.py` differ substantially; source adds numerous vehicle-specific follow/stop behaviors and new planner/MPC interfaces.
+- `selfdrive/controls/lib/lane_centering.py` has a different controller API and new driver-override/visual-direction helpers. Copying it without all call sites and tests risks breaking the current controller.
+- `opendbc_repo/opendbc/dbc/mazda_2017.dbc` differs. The user's target contains additional Mazda signals (including LKAS fault, speed-sign, door/liftgate, lighting, wiper and brake-related signals) not present in the source DBC. Replacing the target DBC would discard existing vehicle signal definitions.
+- `opendbc_repo/opendbc/safety/longitudinal.h` is identical between source and target.
+- Source introduces new longitudinal mode/personality-profile modules that depend on the newer planner/MPC behavior. They have not been enabled.
+
+**Decision:** preserve the target's Mazda control stack, DBC, panda safety, TI1, and vehicle tuning. Do not cherry-pick the source planner, MPC, controlsd, lane-centering controller, or DBC into this branch without a Mazda-specific port and regression tests.
+
+## Current branch status
+
+- Phase 1 Galaxy/device diagnostics and Bluetooth tranche: source files copied; tests added, not yet executed here.
+- Navigation tranche: source files copied; tests added, not yet executed here.
+- Driving-control and v25 model migration: audited and intentionally held back due concrete compatibility blockers.
+- No merge into the original base branch and no Comma 4 installation has been performed.
