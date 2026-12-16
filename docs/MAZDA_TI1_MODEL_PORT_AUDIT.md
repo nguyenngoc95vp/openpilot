@@ -59,3 +59,33 @@ The safe next implementation is to keep this branch as the isolated v24 baseline
 5. Run model pipeline, chunker, modeld, and UI tests; verify finite model outputs at both camera resolutions on Comma 4.
 6. Keep Mazda vehicle interface, lateral tuning, TI1, and longitudinal control unchanged.
 7. Do not install or road-test a new model until parked/bench startup and log validation pass. Model availability is not evidence that a model is safe or suitable for this vehicle.
+
+## Phase 1 implementation update — 2026-12-16
+
+The isolated working branch now includes a first code-port tranche from `MoreTore/openpilot:StarPilot-dev` for non-driving Galaxy/device features. This is separate from the earlier audit-only commit.
+
+### Ported in this tranche
+
+- Galaxy backend: `the_galaxy.py`, system monitor, utilities, version history/install, update recovery, web push, and factory reset modules.
+- Galaxy frontend: dashboard/home, router/sidebar, device settings, error logs, Sentry notifications and tools, troubleshooting, update manager, V-ASM tool, and related CSS.
+- Shared StarPilot utility/download helper updates used by Galaxy.
+- Bluetooth Galaxy controls and assets, plus Bluetooth-focused tests.
+- Galaxy diagnostics/system-monitor/device-settings/Sentry/recovery/factory-reset/V-ASM tests.
+- Galaxy phone bridge workflow and live helper script.
+
+### Deliberately not included in this tranche
+
+- v25 model weights, manifest switch, Tinygrad upgrade, modeld/compiler replacement, or model selection changes. The v24/v25 ABI mismatch remains a hard blocker.
+- Navigation/lane-centering/longitudinal behavior changes, Mazda vehicle interface, TI1, DBC, panda safety, and CAN control changes.
+- The new Galaxy mobile PWA's full frontend tree has not yet been ported as a complete tested unit.
+
+### Validation status
+
+These changes have been written to the isolated GitHub branch, but the full Python/UI test suites and Comma 4 runtime have not been executed in this environment. Treat this as a source port awaiting CI and device validation, not a release-ready build. Do not install it on the vehicle until the branch builds, tests pass, and parked/bench startup is verified.
+
+### Next audit/port phases
+
+1. Finish and validate the Galaxy mobile PWA / Bluetooth phone bridge as a coherent feature.
+2. Audit and selectively port Sentry/V-ASM and navigation integrations that do not alter vehicle control.
+3. Review lane-centering, longitudinal/force-stop, DBC/CAN and panda safety changes separately against Mazda CX-8 + TI1; port only changes with verified compatibility and tests.
+4. Keep model platform migration separate until a complete v25 Tinygrad/compiler/runtime/artifact set is available.
