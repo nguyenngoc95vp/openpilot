@@ -24,7 +24,7 @@ from opendbc.car.mazda.values import CAR
 from openpilot.cereal import log, messaging
 from openpilot.selfdrive.selfdrived.events import Events
 from openpilot.starpilot.aol.intent import AolSettings
-from openpilot.starpilot.aol.runtime import SAFETY_MAX_AGE_NS
+from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS, SAFETY_MAX_AGE_NS
 from openpilot.starpilot.aol.transport_pause import TransportPauseFeedback
 from openpilot.starpilot.aol.vehicle import native_latch_rejected
 from openpilot.starpilot.aol.wire import PandaSlot, SafetyState, encode_safety
@@ -85,6 +85,9 @@ class Wire:
   long: bool = False          # LONG requested (and refused) as well
   serial: str = SERIAL
   rx_invalid: bool = False
+  long_allowed: bool = False  # LONG permitted (not requested)
+  pandas_heartbeat_lost: bool = False  # in the newest pandaStates only (pandad publishes it before the next wire)
+  pandas_faults: tuple = ()
 
 
 @dataclass
@@ -106,7 +109,7 @@ class World:
     model, param = int(cfg.safetyModel.raw), int(cfg.safetyParam)
     w = self.wire
     slot = PandaSlot(0, w.serial, model, param, 32, False, w.rx_invalid)
-    native = SafetyState(1, True, w.stamp, w.stamp + 200 * MS, model, param, w.allowed, False, w.requested, w.long,
+    native = SafetyState(1, True, w.stamp, w.stamp + 200 * MS, model, param, w.allowed, w.long_allowed, w.requested, w.long,
                          w.serial, SESSION, sourcePandaStatesMonoTime=w.stamp - 3 * MS, pandaInventory=(slot,))
     wire = messaging.new_message('aolSafetyWire', 0, valid=True, logMonoTime=w.stamp)
     wire.aolSafetyWire = encode_safety(native)
@@ -123,7 +126,7 @@ class World:
     pandas = messaging.new_message('pandaStates', 1, valid=True, logMonoTime=w.stamp - 3 * MS)
     p = pandas.pandaStates[0]
     p.safetyModel, p.safetyParam, p.alternativeExperience = cfg.safetyModel, cfg.safetyParam, 32
-    p.safetyRxChecksInvalid = w.rx_invalid
+    p.safetyRxChecksInvalid, p.heartbeatLost, p.faults = w.rx_invalid, w.pandas_heartbeat_lost, list(w.pandas_faults)
     built = Events()
     for name in events:
       built.add(name)
@@ -317,6 +320,17 @@ def test_a_refusal_from_a_wire_produced_after_the_motion_resets_at_once():
   assert w.f.failed
 
 
+def cs_with(**fields):
+  """STOPPED with fields that cs_of does not take (canValid, the cruise engaged)."""
+  cs = cs_of(0., standstill=True, brake=True)
+  for name, value in fields.items():
+    if name == 'cruise_enabled':
+      cs.cruiseState.enabled = value
+    else:
+      setattr(cs, name, value)
+  return cs
+
+
 NEGATIVES = {
   # case: (carState at the stop, events, wire extras)
   'immediate_disable': (STOPPED, (*PCM, EventName.canBusMissing), {}),
@@ -333,6 +347,11 @@ NEGATIVES = {
   'long': (STOPPED, PCM, {'long': True}),
   'other_panda': (STOPPED, PCM, {'serial': 'another-panda'}),
   'rx_invalid': (STOPPED, PCM, {'rx_invalid': True}),
+  'can_invalid': (cs_with(canValid=False), PCM, {}),
+  'steer_fault_permanent': (cs_of(0., standstill=True, steerFaultPermanent=True), PCM, {}),
+  'long_allowed': (STOPPED, PCM, {'long_allowed': True}),
+  'pandas_heartbeat_lost': (STOPPED, PCM, {'pandas_heartbeat_lost': True}),
+  'pandas_blocking_fault': (STOPPED, PCM, {'pandas_faults': ('relayMalfunction',)}),
 }
 
 
@@ -351,6 +370,77 @@ def test_a_race_refusal_with_anything_else_wrong_still_resets(case):
     assert cleared and w.f.failed, case
     logs.append(w.log)
   assert logs[0] == logs[1], case
+
+
+def race_retained(*, cs=STOPPED, axis=None, feedback=None, flags=None, events_age_ns=0, axis_source_age_ns=0, **wire):
+  """The retention called directly at the stop-instant race (lateral-only steering into a stop; at the first standstill
+  carState the axis is withdrawn and the newest wire refuses lateral, stamped 5 ms before) with one thing changed: the
+  carState, axis fields, feedback fields, the call's flags, the events' or the axis source's age, or the wire."""
+  w = World(ti_re_cp())
+  w.run(WARM)
+  w.t += STEP
+  w.seq += 1
+  w.axis = (w.t, False, False)
+  w.wire = Wire(**{'stamp': w.t - 5 * MS, 'requested': True, 'allowed': False, **wire})
+  sm, _ = w.sm(PCM)
+  state = sm['aolAxisState']
+  if axis or axis_source_age_ns:
+    builder = state.as_builder()
+    for name, value in (axis or {}).items():
+      setattr(builder, name, value)
+    if axis_source_age_ns:
+      builder.sourceCarStateMonoTime = w.t - axis_source_age_ns
+    state = builder.as_reader()
+  if events_age_ns:
+    sm.logMonoTime['onroadEvents'] = w.t - events_age_ns
+  for name, value in (feedback or {}).items():
+    setattr(w.f, name, value)
+  call = {'current': True, 'continuity': True, 'latched': True, 'producer': PRODUCER, **(flags or {})}
+  return mazda_aol.retain_standstill_refusal(w.f, sm, w.cp, cs.as_reader(), state, w.t, **call)
+
+
+GUARDS = {
+  'axis not current': {'flags': {'current': False}},
+  'axis sequence not continuous': {'flags': {'continuity': False}},
+  'latch not held': {'flags': {'latched': False}},
+  'feedback failed': {'feedback': {'failed': True}},
+  'feedback paused': {'feedback': {'paused': True}},
+  'feedback pending event': {'feedback': {'pending_event': NOW}},
+  'feedback retaining': {'feedback': {'retention_started_ns': NOW}},
+  'feedback retaining a source': {'feedback': {'source_retention_started_ns': NOW}},
+  'feedback LONG cancel': {'feedback': {'longitudinal_cancel_ns': NOW}},
+  'carState canValid false': {'cs': cs_with(canValid=False)},
+  'steerFaultPermanent': {'cs': cs_with(steerFaultPermanent=True)},
+  'cruise engaged': {'cs': cs_with(cruise_enabled=True)},
+  'axis session differs': {'axis': {'sessionId': 'another-axis', 'faultSessionId': 'another-axis'}},
+  'producer differs': {'flags': {'producer': 'another-card'}},
+  'axis producer differs': {'axis': {'intentProducerSessionId': 'another-card'}},
+  'intent epoch differs from the last signature': {'axis': {'intentIntegrityEpoch': 2}},
+  'axis fault critical': {'axis': {'faultReason': 'critical'}},
+  'axis availability pause': {'axis': {'faultReason': 'availabilityPause'}},
+  'axis not acknowledged': {'axis': {'nativeAcknowledged': False}},
+  'axis lateral active': {'axis': {'lateralActive': True}},
+  'axis LONG desired': {'axis': {'desiredLongitudinal': True}},
+  'axis LONG active': {'axis': {'longitudinalActive': True}},
+  'axis source older than AXIS_MAX_AGE_NS': {'axis_source_age_ns': AXIS_MAX_AGE_NS + 1},
+  'onroadEvents older than 1.5 s': {'events_age_ns': 1_500_000_001},
+  'wire LONG allowed': {'long_allowed': True},
+  'wire LONG requested': {'long': True},
+  'wire lateral allowed': {'allowed': True},
+  'pandaStates heartbeat lost': {'pandas_heartbeat_lost': True},
+  'pandaStates blocking fault': {'pandas_faults': ('relayMalfunction',)},
+}
+
+
+def test_the_race_alone_is_retained_by_the_direct_call():
+  assert race_retained() is True
+
+
+@pytest.mark.parametrize('guard', GUARDS)
+def test_each_guard_alone_stops_the_retention(guard):
+  """Each condition alone makes the race refusal an ordinary one (card's own path decides, which resets the latch): a
+  later edit that drops any of them fails here."""
+  assert race_retained(**GUARDS[guard]) is False, guard
 
 
 def test_a_refusal_while_creeping_without_a_stop_is_left_to_doms_stop_retention():
