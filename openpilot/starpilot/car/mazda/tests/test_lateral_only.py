@@ -337,15 +337,24 @@ def test_card_keeps_the_latch_through_a_stop_and_drops_a_missing_grant_400_ms_af
 def test_card_hold_is_ti_re_only_and_never_while_engaged():
   from openpilot.starpilot.aol.intent import AolSettings as Settings
   from openpilot.starpilot.car.mazda.stock_intent import MazdaStockCardIntent
-  door = driving(5.0, doorOpen=True).as_reader()
+
+  def moving_in(gear):
+    cs = driving(2.0)
+    cs.gearShifter = gear
+    return cs
+  # every case of the gate's pause (selfdrive_hooks.LateralOnlyGate), the ones while moving included: the hold mirrors
+  # them all, though with valid CAN temporary_restriction covers the belt and the gear as well
+  paused = {'standstill': driving(0., standstill=True), 'door': driving(5.0, doorOpen=True),
+            'belt': driving(5.0, seatbeltUnlatched=True), 'reverse': moving_in('reverse'), 'neutral': moving_in('neutral'),
+            'park': moving_in('park')}
   for cp, engaged, held in ((ti_re_cp(), False, True), (ti_re_cp(), True, False), (stock_cp(), False, False)):
     intent = MazdaStockCardIntent(cp, Settings(True, 0., 0, 0, (0, 0, 0), (0, 0, 0)))
-    intent.update(driving(0., standstill=True).as_reader(), now_ns=10_000_000, standard_enabled=engaged)
-    assert intent.lateral_only_held is held, (cp.safetyConfigs[0].safetyParam, engaged)
-    intent.update(door, now_ns=20_000_000, standard_enabled=engaged)
-    assert intent.lateral_only_held is held, (cp.safetyConfigs[0].safetyParam, engaged)
-    intent.update(driving(0.3, steeringAngleDeg=150.).as_reader(), now_ns=30_000_000, standard_enabled=engaged)
-    assert not intent.lateral_only_held  # moving in D: no wheel condition any more
+    for i, (case, cs) in enumerate(paused.items()):
+      intent.update(cs.as_reader(), now_ns=10_000_000 * (i + 1), standard_enabled=engaged)
+      assert intent.lateral_only_held is held, (cp.safetyConfigs[0].safetyParam, engaged, case)
+      intent.update(driving(0.3, steeringAngleDeg=150.).as_reader(), now_ns=10_000_000 * (i + 1) + 5_000_000,
+                    standard_enabled=engaged)
+      assert not intent.lateral_only_held, case  # moving in D: no wheel condition any more
 
 
 def test_card_py_passes_the_hold_to_the_mazda_native_observation():
