@@ -45,6 +45,37 @@ HYBRID_HANDOVER_FRAMES = int(round(1.5 / DT_CTRL))  # blend from MRCC's last com
 HYBRID_HANDOVER_RC = 0.3                            # s, time constant of that blend
 HYBRID_HANDOVER_ACCEL = (-3.5, 2.0)                 # clip on the blend's starting point
 
+
+class LatOnlyCrawlYield:
+  """Lateral-only steering of the Torque Interceptor + radar emulation car below STEER_LAT_ONLY_YIELD_MAX_SPEED yields
+  to the driver's hands (values.py): once the driver's torque opposes the last command, the request is 0 (the normal
+  STEER_DELTA_DOWN ramp takes the command down), held while the hands are on it in either direction and released
+  STEER_LAT_ONLY_YIELD_RELEASE_FRAMES after they relax, or at the speed. Output only: latActive, the AOL latch and the
+  panda's token stay, no alert. Never while engaged (CarController resets it)."""
+  def __init__(self, ccp):
+    self.max_speed = ccp.STEER_LAT_ONLY_YIELD_MAX_SPEED
+    self.driver_torque = ccp.STEER_LAT_ONLY_YIELD_DRIVER_TORQUE
+    self.min_command = ccp.STEER_LAT_ONLY_YIELD_MIN_COMMAND
+    self.release_frames = ccp.STEER_LAT_ONLY_YIELD_RELEASE_FRAMES
+    self.active = False
+    self.relaxed_frames = 0
+
+  def update(self, v_ego: float, driver_torque: float, last_command: int) -> bool:
+    """True when this frame's request is 0."""
+    if v_ego >= self.max_speed:
+      self.active = False
+    elif not self.active:
+      if (abs(driver_torque) > self.driver_torque and abs(last_command) >= self.min_command and
+          (driver_torque > 0) != (last_command > 0)):
+        self.active, self.relaxed_frames = True, 0
+    elif abs(driver_torque) > self.driver_torque:
+      self.relaxed_frames = 0
+    else:
+      self.relaxed_frames += 1
+      self.active = self.relaxed_frames <= self.release_frames
+    return self.active
+
+
 class CarController(CarControllerBase):
   def __init__(self, dbc_names, CP):
     super().__init__(dbc_names, CP)
@@ -104,6 +135,9 @@ class CarController(CarControllerBase):
     ti_re = ti_re_qualified(CP)
     self.pcm_cruise = PcmCruise() if ti_re else None
     self.cruise_buttons = CruiseButtonSync() if ti_re else None
+    # The same car's lateral-only steering (always-on lateral, CC.latActive without CC.enabled) from the first motion:
+    # nothing at a standstill, where its panda permits none, and the crawl-speed yield (LatOnlyCrawlYield)
+    self.lat_only_crawl = LatOnlyCrawlYield(self.ccp) if ti_re and self.ccp_lat_only is not None else None
 
   def _reset_emulation_state(self):
     self.standstill_hold_frames = 0
@@ -267,13 +301,21 @@ class CarController(CarControllerBase):
     apply_torque = 0
     ti_apply_torque = 0
 
-    if CC.latActive:
+    # TI + radar emulation lateral-only: no torque at a standstill (both channels 0 at once, as without latActive: the
+    # panda permits that steering only while moving), and the crawl-speed yield to the driver's hands
+    crawl = self.lat_only_crawl if CC.latActive and not CC.enabled else None
+    if self.lat_only_crawl is not None and (crawl is None or CS.out.standstill):
+      self.lat_only_crawl.active = False
+
+    if CC.latActive and not (crawl is not None and CS.out.standstill):
       # calculate steer and also set limits due to driver torque
       new_torque = int(round(CC.actuators.torque * self.ccp.STEER_MAX))
       if self.ti_ceiling_guard is not None:
         # The TI's authority ends at TI_CEILING (values.py), where the torque controller's own limit
         # sits; this catches a request from anywhere else. Before the driver limits, on both channels.
         new_torque = max(-self.ccp.TI_CEILING, min(self.ccp.TI_CEILING, new_torque))
+      if crawl is not None and crawl.update(CS.out.vEgo, CS.out.steeringTorque, self.apply_torque_last):
+        new_torque = 0  # before the driver limit, on both channels: the ramps take the command down
       # Lateral-only (always-on-lateral, openpilot not engaged): the lower driver allowance. Only the driver limit
       # differs; the ramps after it are the same, so a switch between the two moves the command by at most one
       # STEER_DELTA_DOWN / STEER_DELTA_UP step per frame.

@@ -32,6 +32,18 @@ class CarControllerParams:
       # with 17-30 units, and the output was cut by about 16%. From 8, 20 units of opposing torque leave 320 counts
       # instead of 600, and 28 leave none. Engaged steering keeps 15.
       self.STEER_DRIVER_ALLOWANCE_LAT_ONLY = 8
+      # Lateral-only at crawl speed with the Torque Interceptor and radar emulation (carcontroller.LatOnlyCrawlYield):
+      # below STEER_LAT_ONLY_YIELD_MAX_SPEED, once the driver's torque opposes the last command (at least
+      # STEER_LAT_ONLY_YIELD_MIN_COMMAND counts) by more than STEER_LAT_ONLY_YIELD_DRIVER_TORQUE, the request is 0 and
+      # STEER_DELTA_DOWN takes the command down; it stays 0 until the hands have been at or below that for
+      # STEER_LAT_ONLY_YIELD_RELEASE_FRAMES, or the speed is reached. The one real crawl turn of the December drives
+      # (45--12 06:38:16.5-17.5, lateral-only at 2.8-3.3 m/s) pushed +26..+240 counts against the driver's -16..-30 units;
+      # over the 17 drives the yield cuts the opposition below 4.5 m/s from 198 s to 9 s (logs/tools/zs/zs_cf_eval.txt).
+      # The driver torque is the owner's knob: 12 steers more with guiding hands and opposes more (47 s).
+      self.STEER_LAT_ONLY_YIELD_MAX_SPEED = 4.5      # m/s, about 10 mph
+      self.STEER_LAT_ONLY_YIELD_DRIVER_TORQUE = 8    # TI units: the lateral-only allowance; resting hands read 3-4
+      self.STEER_LAT_ONLY_YIELD_MIN_COMMAND = 50     # counts
+      self.STEER_LAT_ONLY_YIELD_RELEASE_FRAMES = 50  # 0.5 s of relaxed hands
       self.STEER_DRIVER_MULTIPLIER = 40     # weight driver torque
       self.STEER_DRIVER_FACTOR = 1         # from dbc
       self.STEER_ERROR_MAX = 350           # max delta between torque cmd and torque motor
