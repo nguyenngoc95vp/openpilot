@@ -9,60 +9,53 @@ Prepare a safe model-system upgrade for the Mazda CX-8 / TI1 branch without chan
 - Target base: `mazda-long-ti1-starpilot-bt-starport`
 - Target base commit: `df0283acd95eb092017acac453441f735d108bd7`
 - Source: `MoreTore/openpilot:StarPilot-dev`
-- Source commit: `59b8fe125400d3ab066094ce3305bafe6cc09ba7`
+- Source commit recorded for this audit: `59b8fe125400d3ab066094ce3305bafe6cc09ba7`
 - Working branch: `mazda-long-ti1-model-port-audit`
 
 ## Verified compatibility blockers
 
-1. **Tinygrad ABI mismatch**
-   - Target `tinygrad_repo/TINYGRAD_COMMIT`: `8611fe22a7fcc7d1928bbde19ded66277cb12f3e`
-   - Source `tinygrad_repo/TINYGRAD_COMMIT`: `e837e367aac9e1a66e689f4f32ce20ca9367df13`
-   - Source `docs/MODEL_REBUILD.md` declares v25 artifacts tied to the latter exact Tinygrad revision. v25 artifacts must not be loaded by the target's current runtime.
+1. **The target is a v24 model generation; source is v25**
+   - Target `starpilot/assets/model_manager.py` sets `MANIFEST_CANDIDATES = ("v24",)`.
+   - Source sets `MANIFEST_CANDIDATES = ("v25",)`.
+   - Target Tinygrad pin: `8611fe22a7fcc7d1928bbde19ded66277cb12f3e`.
+   - Source Tinygrad pin: `e837e367aac9e1a66e689f4f32ce20ca9367df13`.
+   - Source `docs/MODEL_REBUILD.md` explicitly states v25 artifacts must use the exact v25 Tinygrad pin and that the downloader does not fall back to v24 artifact paths.
+   - Therefore, v25 model artifacts cannot safely be exposed in the target by changing the manifest string or copying model names.
 
 2. **Model daemon/runtime is not a drop-in replacement**
-   - Source `selfdrive/modeld/modeld.py` is materially larger and imports Model Lab composition, Small/Big profile handling, accelerator helpers, and newer compile/runtime interfaces.
+   - Source `selfdrive/modeld/modeld.py` imports Model Lab composition, Small/Big profile handling, accelerator helpers, and newer compile/runtime interfaces.
    - Target modeld does not provide those interfaces as a compatible set.
-   - Source and target `selfdrive/modeld/compile_modeld.py` also differ in firmware handling, artifact compilation, and model input support.
-   - Replacing either file wholesale risks breaking the current Comma 4 startup and model inference.
+   - Source and target `selfdrive/modeld/compile_modeld.py` differ in firmware handling, artifact compilation, and model input support.
+   - Replacing either file wholesale risks breaking Comma 4 startup and model inference.
 
 3. **Model Manager is a coordinated subsystem**
-   - Source `starpilot/assets/model_manager.py` is 1,227 lines; target copy is 863 lines.
-   - Source adds v25 manifest handling, split/chunked artifact support, Small/Big profiles, Model Lab downloads, accelerator metadata, and new resource URL resolution.
-   - Copying only this file would leave imports, Params keys, download helpers, runtime, UI, and tests inconsistent.
+   - Source `starpilot/assets/model_manager.py` is substantially larger than target (source adds v25 manifest support, chunked artifact handling, Small/Big profiles, Model Lab downloads, accelerator metadata, and resource URL resolution).
+   - Target `starpilot/assets/model_manager.py` is a v24 manager. Copying the v25 manager alone would leave imports, Params keys, download helpers, runtime, UI, and tests inconsistent.
 
-4. **v25 catalog/artifacts are not fully available from the source-code repository**
-   - Source docs specify the manifest at Hugging Face `manifests/model_names_v25.json`; the GitHub Resources branch is the artifact fallback.
-   - The public GitHub `StarPilot-Resources:Models` tree contains v25 artifact directories for `cdm`, `cinque-driving`, `cinquev3`, `rdf53`, `rdf63`, and `resfit`.
-   - The presence of an artifact directory alone does not prove that its model ID, behavior version, checksum, Tinygrad ABI, or Comma 4 runtime are compatible.
-   - Do not infer the full model catalog from filenames or expose entries without the exact manifest metadata.
+4. **The source catalog is not fully described by the GitHub code tree**
+   - Source `docs/MODEL_REBUILD.md` specifies the manifest at Hugging Face `manifests/model_names_v25.json`; GitHub Resources is an artifact fallback.
+   - Artifact folders or model display names do not prove model ID, behavior version, checksum, Tinygrad ABI, or Comma 4 runtime compatibility.
+   - Do not infer the full catalog from filenames or expose entries without the exact manifest metadata.
 
-## Safe implementation order
+## What has been completed on this branch
 
-### Phase A — compatibility foundation (required before exposing new models)
+- Created an isolated audit branch from the user's Mazda TI1 + StarPilot/StarPort base.
+- Compared the target and source model manager, model daemon, compiler, model-version helper, manifest generation, and Tinygrad pins.
+- Confirmed that the existing target model-version helper is identical to source, but that does **not** make v25 artifacts compatible: the Tinygrad pin and runtime/compiler generation differ.
+- No runtime/model files, model catalog, vehicle interface, Mazda tuning, TI1, or longitudinal-control files have been changed.
 
-1. Diff and port the required Tinygrad revision as a separately reviewed change; preserve the exact target baseline for rollback.
-2. Port compatible `compile_modeld.py` and modeld helper changes incrementally, not by wholesale file replacement.
-3. Add v25 manifest retrieval only after its exact manifest and checksums can be fetched and validated.
-4. Keep the current model as a fallback until a new artifact has passed hash, size, format, and runtime checks.
-5. Add focused tests for manifest parsing, legacy model-ID aliases, chunk assembly, checksum rejection, and fallback behavior.
+## Implementation decision
 
-### Phase B — model catalog and selection
+**Do not port or enable v25 models on the current v24 target.** A metadata-only change would let the UI offer artifacts that the current runtime cannot safely load. A wholesale runtime upgrade would be a separate model-platform migration, not a small model update, and requires a matching Tinygrad bump, compiler/runtime port, exact manifest, and rebuilt or cryptographically verified artifacts.
 
-1. Port the source Model Manager features in small commits.
-2. Keep on-device Small models separate from external-GPU Big models.
-3. Keep Model Randomizer opt-in and exclude unknown/incompatible artifacts.
-4. Defer Model Pair / former Model Laboratory and Chestnut-only paths until their complete runtime and hardware requirements are met.
-5. Add Galaxy UI only after backend Params and manager APIs are stable.
+The safe next implementation is to keep this branch as the isolated v24 baseline and prepare a separate v25 migration branch only when the complete v25 manifest and artifact checksums are accessible. That migration must be tested independently before any merge or device installation.
 
-### Phase C — validation
+## Required work before v25 can be enabled
 
-- Run model pipeline, chunker, modeld, and UI tests.
-- Verify the existing built-in model still starts and publishes valid `modelV2`.
-- Verify the selected downloadable model's SHA-256 and exact artifact format.
-- Test both camera resolutions and check for finite path, lane-line, road-edge, lead, pose, and action outputs.
-- Keep Mazda vehicle interface, lateral tuning, TI1, and longitudinal control unchanged.
-- Do not install or road-test a new model until bench/parked startup and log validation pass. A model's availability is not evidence that it is safe or suitable for this vehicle.
-
-## Current decision
-
-**No v25 model artifacts are enabled in this branch yet.** The Tinygrad ABI mismatch is a hard blocker. This audit branch intentionally contains no runtime/modeld replacement, no new active model selection, and no vehicle-control changes. This avoids producing a branch that downloads incompatible weights or fails during Comma 4 startup.
+1. Port the exact Tinygrad revision and record its full SHA; review all dependency changes.
+2. Port the compiler/modeld changes incrementally, keeping the existing model as a fallback.
+3. Obtain and validate the exact v25 manifest and per-artifact SHA-256/chunk metadata.
+4. Add focused tests for manifest parsing, legacy aliases, chunk assembly, checksum rejection, and fallback behavior.
+5. Run model pipeline, chunker, modeld, and UI tests; verify finite model outputs at both camera resolutions on Comma 4.
+6. Keep Mazda vehicle interface, lateral tuning, TI1, and longitudinal control unchanged.
+7. Do not install or road-test a new model until parked/bench startup and log validation pass. Model availability is not evidence that a model is safe or suitable for this vehicle.
