@@ -204,7 +204,7 @@ class Cues:
       self.now += 10_000_000
       clear = set()
       cs = car_state(main, buttons, gear, can_valid, v)
-      self.hooks.lateral_only_inhibit(cs, active=enabled, armed=armed)
+      self.hooks.lateral_only_inhibit(cs, active=enabled, armed=armed, now_ns=self.now)
       out = self.hooks.aol_cues(list(alerts), clear, CS=cs, intent=NS(lateralArmed=armed),
                                 enabled=enabled, lateral_active=active, events=events_of(events),
                                 entries=tuple(self.am.alerts.values()), frame=self.frame, now_ns=self.now)
@@ -233,10 +233,25 @@ def test_one_on_cue_per_automatic_arm_and_none_at_pull_away():
   assert (alert.alert_text_1, alert.alert_size, alert.priority, alert.audible_alert) == \
          ('Steering Assist On', AlertSize.small, Priority.LOW, AudibleAlert.prompt)
   c.step(True, True, seconds=5)
-  c.step(True, False, seconds=20)        # stopped: lateral output pauses, the latch is held
-  c.step(True, True, seconds=5)          # pulling away: steering resumes by itself
+  c.step(True, True, v=0.5, seconds=2)   # steering down to the stop
+  c.step(True, False, v=0., seconds=20)  # stopped: lateral output pauses at the standstill, the latch is held (card keeps
+                                         # it through the panda's refusal at the stop too)
+  c.step(True, True, v=0.3, seconds=5)   # pulling away: steering resumes by itself from the first motion
+  c.step(True, False, v=0., seconds=0.2)  # a stop of 0.2 s and on again: nothing either
+  c.step(True, True, v=0.3, seconds=2)
   assert c.cues == ['Steering Assist On']
   assert c.step(True, True, seconds=2).alert_text_1 == ''  # 1.5 s, then gone
+
+
+def test_a_main_press_at_a_standstill_cues_once_at_the_first_motion():
+  c = Cues()
+  c.step(False, False, v=0., seconds=1)  # at a red light, MAIN off
+  c.step(True, False, v=0., seconds=5)   # MAIN on: the gate requests 300 ms (the panda refuses: standstill), then waits
+  assert c.cues == []
+  c.step(True, True, v=0.3)              # the first motion: the panda permits, steering starts
+  assert c.cues == ['Steering Assist On']
+  c.step(True, True, v=2., seconds=5)
+  assert c.cues == ['Steering Assist On']
 
 
 def test_on_cue_waits_for_the_first_activation_after_the_arm():
@@ -271,7 +286,7 @@ def test_off_cue_only_on_an_unexplained_drop_with_main_on():
     return c, alert
   c, alert = dropped()
   assert c.cues == ['Steering Assist Off']
-  assert (alert.alert_text_2, alert.alert_size, alert.priority) == ('Cycle MAIN while moving, or press SET', AlertSize.mid, Priority.LOW)
+  assert (alert.alert_text_2, alert.alert_size, alert.priority) == ('Cycle MAIN or press SET', AlertSize.mid, Priority.LOW)
   assert dropped(main=False)[0].cues == []                                   # MAIN off: the driver's own action
   assert dropped(enabled=True)[0].cues == []                                 # engaged: the state machine speaks
   assert dropped(events=[EventName.controlsMismatch])[0].cues == []          # immediate disable has its own alert
@@ -285,16 +300,19 @@ def test_off_cue_only_on_an_unexplained_drop_with_main_on():
 
 
 def test_off_cue_after_a_stop_when_the_car_pulls_away_and_the_latch_is_refused():
-  # lateral-only was steering into the stop; the gate held output at the light for 30 s; at 3.5 m/s the panda refuses
-  # (its token was lost at the stop) and card drops the latch: the driver hears why steering did not come back
+  # lateral-only was steering into the stop; the gate held output at the light for 30 s; the first wire after the motion
+  # refuses (the panda's token was lost at the stop) and card drops the latch at about 0.5 m/s: the driver hears why
+  # steering did not come back
   def drive(stop=None, drop=None):
     c = Cues()
     c.step(True, True, enabled=True, seconds=1)
     c.step(True, True, seconds=1)
-    c.step(True, False, v=1., seconds=0.5)
+    c.step(True, True, v=1., seconds=0.5)
     c.step(True, False, v=0., seconds=30, **(stop or {}))
-    c.step(False, False, **(drop or {'v': 3.5}))
-    c.step(False, False, seconds=0.5, **(drop or {'v': 3.5}))
+    if drop is None:
+      c.step(True, False, v=0.3, seconds=0.1)  # pulling away: selfdrived asks, the panda's refusal is on its way
+    c.step(False, False, **(drop or {'v': 0.5}))
+    c.step(False, False, seconds=0.5, **(drop or {'v': 0.5}))
     return c.cues
   assert drive() == ['Steering Assist Off']
   # parked, then the car is switched off: the latch drops on the CAN loss; a drop in P or on invalid CAN gets no cue

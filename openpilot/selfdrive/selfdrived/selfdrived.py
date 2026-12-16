@@ -1910,11 +1910,12 @@ class SelfdriveD:
   def _decide_aol_axes(self, CS, intent, native, *, now_ns=0, ordinary_lag=False):
     retained_dm_lateral, lateral_events = lateral_event_context(self, CS, intent, native, now_ns, ordinary_lag)
     reverse_pause = known_reverse_pause(CS, getattr(self, 'car_state_samples', ()))
-    # Mazda TI + radar emulation: no lateral-only output after a stop until 3 m/s (LateralOnlyGate), never when engaged.
-    # The gate keeps state, so it runs on every call, not inside the short-circuit below.
+    # Mazda TI + radar emulation: no lateral-only output at a standstill, outside D, with a door open or the belt
+    # unlatched (LateralOnlyGate), never when engaged. The gate keeps state, so it runs on every call, not inside the
+    # short-circuit below.
     mazda_hooks = getattr(self, 'mazda_hooks', None)  # Dom's tests run this method on a namespace
     mazda_lateral_only_inhibit = bool(mazda_hooks is not None and mazda_hooks.lateral_only_inhibit(
-      CS, active=self.active, armed=bool(intent.lateralArmed) if intent is not None else None))
+      CS, active=self.active, armed=bool(intent.lateralArmed) if intent is not None else None, now_ns=now_ns))
     pause_brake_mps = self.aol_settings.pause_brake_mps if self.aol_settings is not None else 0.0
     if reverse_pause:
       lateral_events = [event for event in lateral_events if event not in (EventName.wrongGear, EventName.reverseGear)]

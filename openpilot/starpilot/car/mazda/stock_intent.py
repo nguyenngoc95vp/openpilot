@@ -55,8 +55,8 @@ class MazdaStockCardIntent(AolCardIntent):
     self.startup_latched = False
     self.startup_closed = False
     self.startup_clear_count = 0  # latch_clear_count after the previous update: a drop recorded since then has a reason
-    # TI_RE: selfdrived holds lateral-only output after a stop until the wheel is straight, requesting no lateral; card
-    # reads lateral_only_held and counts no missing grant meanwhile (stock_aol.TiReLateralOnlyHold, card.py)
+    # TI_RE: selfdrived holds lateral-only output at a standstill, outside D, with a door or the belt, requesting no
+    # lateral; card reads lateral_only_held and counts no missing grant meanwhile (stock_aol.TiReLateralOnlyHold, card.py)
     self.lateral_only_hold = TiReLateralOnlyHold()
     self.lateral_only_held = False
 

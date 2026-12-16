@@ -9,14 +9,14 @@ selfdrived builds it once (make_selfdrive_hooks, None for every other brand) and
   - refresh:        the toggles selfdrived re-reads with its other params
   - aol_cues:       always-on lateral of the Torque Interceptor + radar emulation car (safety param 265): one
                     "Steering Assist On" / "Steering Assist Off" cue per automatic arm or unexplained drop (AolCues)
-  - lateral_only_inhibit: the same car's lateral-only output gate in _decide_aol_axes (LateralOnlyGate)
+  - lateral_only_inhibit: the same car's lateral-only output gate in _decide_aol_axes (LateralOnlyGate: withheld only at
+                    a standstill, outside D, with a door or the belt)
   - parked_off_events: the same car's shutdown tail, no CAN-loss alert once it is switched off in P (ParkedOffTail)
 
 MazdaHornBookmark is read once, at construction, as before.
 """
 from opendbc.car import structs
-from opendbc.car.mazda.stock_aol import (TI_RE_LAT_ONLY_PAUSE_MPS, TI_RE_LAT_ONLY_RESUME_MPS, ti_re_lateral_only_resumes,
-                                         ti_re_qualified)
+from opendbc.car.mazda.stock_aol import ti_re_qualified
 from openpilot.cereal import log
 from openpilot.selfdrive.selfdrived.events import ET, Alert, AlertSize, AlertStatus, AudibleAlert, Priority, VisualAlert
 from openpilot.starpilot.aol.intent import ButtonType
@@ -38,6 +38,13 @@ AOL_OFF_SECONDS = 2.0
 AOL_OFF_RECENT_NS = 2_000_000_000            # Off only when lateral was active this recently
 AOL_CUE_DEFER_NS = 3_000_000_000             # a cue held back by another alert is dropped after this
 AOL_DRIVER_TOGGLE_NS = 1_000_000_000         # a MAIN/LKAS press this recent explains a drop (a mapped AOL toggle)
+
+# Lateral-only gate (LateralOnlyGate). The panda grants a MAIN press as pending and keeps it only if a lateral request
+# follows within 300 ms (mazda_stock_aol.h, AOL_HOST_REQUEST_TIMEOUT_US); at a standstill it then refuses the output (its
+# token needs motion) but keeps the token. So after an arm made while disengaged the gate lets the request out at a
+# standstill for this long: pandad writes it 2-3 times, card keeps the latch through the refusals
+# (starpilot/car/mazda/aol.retain_standstill_refusal) and steering starts at the first motion.
+TI_RE_STANDSTILL_ARM_REQUEST_NS = 300_000_000
 
 # Shutdown tail (ParkedOffTail). The harness ignition line stays high 52-174 s after the car is switched off, so the device
 # stays onroad and showed "CAN Bus Disconnected: Likely Faulty Cable" for all of it at every park. The car says ignition
@@ -130,48 +137,44 @@ class MazdaSelfdrive:
     shutdown tail, ParkedOffTail). True when it dropped them. TI_RE only."""
     return self.parked_off is not None and self.parked_off.update(events, CS, sm, enabled=enabled, now_ns=now_ns)
 
-  def lateral_only_inhibit(self, CS, *, active: bool, armed: bool | None = None) -> bool:
+  def lateral_only_inhibit(self, CS, *, active: bool, armed: bool | None = None, now_ns: int = 0) -> bool:
     """selfdrived._decide_aol_axes' lateral_inhibit: True withholds lateral-only output (LateralOnlyGate). Never while
     openpilot is active: engaged steering (at a standstill too) is unchanged. `armed` is the accepted intent's
-    lateralArmed (None when there is no current intent). TI_RE only."""
-    return self.lateral_only_gate is not None and self.lateral_only_gate.update(CS, active=active, armed=armed)
+    lateralArmed (None when there is no current intent), `now_ns` selfdrived's clock of this step. TI_RE only."""
+    return self.lateral_only_gate is not None and self.lateral_only_gate.update(CS, active=active, armed=armed,
+                                                                                now_ns=now_ns)
 
 
 class LateralOnlyGate:
-  """Lateral-only output (always-on lateral, openpilot not engaged): paused after a stop, below
-  TI_RE_LAT_ONLY_PAUSE_MPS, outside D or with a door open or the driver's belt unlatched; resumed by itself at
-  TI_RE_LAT_ONLY_RESUME_MPS in D once the wheel is near straight and the driver's hands are relaxed
-  (stock_aol.ti_re_lateral_only_resumes: not in the middle of the turn out of a stop), with no gesture and no cue. The
-  hysteresis keeps it from chattering between the two speeds. Output only: card keeps the latch meanwhile (below the
-  resume speed stock_aol.temporary_restriction, past it its copy of this pause, stock_aol.TiReLateralOnlyHold).
+  """Lateral-only output (always-on lateral, openpilot not engaged) of the TI + radar emulation car: withheld at the
+  panda's own standstill (carState.standstill, ENGINE_DATA at 0.1 km/h or less: there the panda permits no lateral-only
+  torque), outside D and with a door open or the driver's belt unlatched. Otherwise it is on from the first motion down to
+  the last moving frame, with no speed, wheel or hand condition (at crawl speed the car controller yields to the
+  driver's hands, carcontroller.LatOnlyCrawlYield). Engaged steering is never gated. Output only: card keeps the latch
+  (stock_aol.temporary_restriction and its copy of this pause, stock_aol.TiReLateralOnlyHold; for the panda's refusal
+  decided at the stop starpilot/car/mazda/aol.retain_standstill_refusal).
 
-  An arm the driver makes while the gate holds output back and the car rolls (a MAIN press: the latch rising while not
-  engaged and the cruise not engaged, in D, moving, door shut, belt latched) lifts the pause until the car reaches
-  TI_RE_LAT_ONLY_RESUME_MPS or stops: the panda's MAIN grant lapses unless a lateral request follows within 300 ms
-  (mazda_stock_aol.h), so a gated arm would be refused. Past the resume speed (a pause held for the wheel) a MAIN press
-  resumes at once: the driver asked for it. At a standstill nothing lifts (the panda grants output only while moving,
-  and a fresh arm it refuses there is reset by card either way)."""
+  An arm made while disengaged (a MAIN press or the startup arm: the latch rising while not engaged and the cruise not
+  engaged, in D, door shut, belt latched) opens a window of TI_RE_STANDSTILL_ARM_REQUEST_NS in which a standstill does
+  not withhold the request, for the panda's pending grant. It ends early with the latch, outside D, a door or the belt;
+  an engagement's arm and the first intent after a restart open none. `paused` (the output withheld when disengaged) is
+  what AolCues reads as held."""
   def __init__(self):
     self.paused = True
-    self.lifted = False
     self.armed = None  # the intent's lateralArmed last seen; None until one is seen, so a restart is never an arm
+    self.arm_ns = 0    # the start of the window after a disengaged arm
 
-  def update(self, CS, *, active: bool, armed: bool | None = None) -> bool:
-    drive = CS.gearShifter == DRIVE
+  def update(self, CS, *, active: bool, armed: bool | None = None, now_ns: int = 0) -> bool:
+    blocked = CS.gearShifter != DRIVE or CS.doorOpen or CS.seatbeltUnlatched
     rose = bool(armed and self.armed is False)
     if armed is not None:
       self.armed = bool(armed)
-    if not self.armed:
-      self.lifted = False
-    if CS.standstill or not drive or CS.doorOpen or CS.seatbeltUnlatched:
-      self.paused, self.lifted = True, False
-    elif rose and self.paused and not active and not CS.cruiseState.enabled:  # a MAIN press, never an engagement's arm
-      self.paused, self.lifted = False, True
-    elif CS.vEgo >= TI_RE_LAT_ONLY_RESUME_MPS:
-      if not self.paused or ti_re_lateral_only_resumes(CS):
-        self.paused, self.lifted = False, False
-    elif CS.vEgo < TI_RE_LAT_ONLY_PAUSE_MPS and not self.lifted:
-      self.paused = True
+    if blocked or not self.armed:
+      self.arm_ns = 0
+    elif rose and not active and not CS.cruiseState.enabled and now_ns > 0:  # a MAIN press, never an engagement's arm
+      self.arm_ns = now_ns
+    window = bool(self.arm_ns and self.arm_ns <= now_ns <= self.arm_ns + TI_RE_STANDSTILL_ARM_REQUEST_NS)
+    self.paused = bool(blocked or (CS.standstill and not window))
     return self.paused and not active
 
 
@@ -297,7 +300,7 @@ class AolCues:
     elif not busy:
       self.due, self.cue_live = None, True
       return [*alerts, _cue(AOL_ON_ALERT, "Steering Assist On", "", AOL_ON_SECONDS) if kind == AOL_ON_ALERT else
-              _cue(AOL_OFF_ALERT, "Steering Assist Off", "Cycle MAIN while moving, or press SET", AOL_OFF_SECONDS)]
+              _cue(AOL_OFF_ALERT, "Steering Assist Off", "Cycle MAIN or press SET", AOL_OFF_SECONDS)]
     return alerts
 
 
