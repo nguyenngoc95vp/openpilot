@@ -256,14 +256,21 @@ def retain_standstill_refusal(feedback, sm, cp, cs, axis, now_ns, *, current, co
   stop first: a pandad cycle in between writes the old request and publishes it refused (rq1 ok0), before or after
   selfdrived's withdrawn axis reaches card. A MAIN press at a standstill requests for 300 ms on purpose (the panda's
   pending MAIN grant needs a request after it) and is refused the same way. Either is held only while the newest wire is
-  such a refusal: stamped from STANDSTILL_REFUSAL_LEAD_NS before the stop's first standstill carState until before its
-  first moving one, with nothing else wrong (MAIN on, cruise off, D, door, belt, CAN, faults, events, the same panda,
-  only LAT requested); the first wire produced after the motion decides as before."""
-  # every call: the current (or last) stop's first standstill carState and the first moving carState after it
+  such a refusal: stamped from STANDSTILL_REFUSAL_LEAD_NS before a stop's first standstill carState until before its
+  first moving one (this stop, or one whose motion began less than STANDSTILL_REFUSAL_AFTER_MOTION_NS ago: ENGINE_DATA
+  can flicker at its 0.84 km/h floor, so the car can stop again before pandad's next wire), with nothing else wrong
+  (MAIN on, cruise off, D, door, belt, CAN, faults, events, the same panda, only LAT requested); the first wire produced
+  after the motion decides as before."""
+  # every call: the current (or last) stop's first standstill carState and the first moving carState after it, and the
+  # stops before it whose motion began less than STANDSTILL_REFUSAL_AFTER_MOTION_NS ago
   standstill = cs.standstill
   standstill_ns, moved_ns = getattr(feedback, 'mazda_standstill_ns', 0), getattr(feedback, 'mazda_moved_ns', 0)
   if standstill:
     if not standstill_ns or moved_ns:
+      if moved_ns:
+        feedback.mazda_ended_stops = tuple(
+          stop for stop in (*getattr(feedback, 'mazda_ended_stops', ()), (standstill_ns, moved_ns))
+          if now_ns - stop[1] <= STANDSTILL_REFUSAL_AFTER_MOTION_NS)
       feedback.mazda_standstill_ns = standstill_ns = now_ns
       feedback.mazda_moved_ns = moved_ns = 0
   elif standstill_ns and not moved_ns:
@@ -303,7 +310,9 @@ def retain_standstill_refusal(feedback, sm, cp, cs, axis, now_ns, *, current, co
       (native.pandaSerial, tuple(slot.hardwareSerial for slot in native.pandaInventory)) != feedback.healthy_inventory):
     return False
   stamp = int(native.observedMonoTime)
-  return bool(stamp >= standstill_ns - STANDSTILL_REFUSAL_LEAD_NS and (not moved_ns or stamp < moved_ns))
+  return bool(stamp >= standstill_ns - STANDSTILL_REFUSAL_LEAD_NS and (not moved_ns or stamp < moved_ns) or
+              any(start - STANDSTILL_REFUSAL_LEAD_NS <= stamp < moved and now_ns - moved <= STANDSTILL_REFUSAL_AFTER_MOTION_NS
+                  for start, moved in getattr(feedback, 'mazda_ended_stops', ())))
 
 
 def physical_cancel_lateral_allowed(cp, cs, intent, native, *, settings, previous,

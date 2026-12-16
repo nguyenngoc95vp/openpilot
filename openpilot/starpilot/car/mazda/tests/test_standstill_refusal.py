@@ -229,6 +229,53 @@ def test_an_80_ms_blip_stop_with_a_race_refusal_and_motion_while_it_is_still_the
   ]) == []
 
 
+def chatter(*runs):
+  """ENGINE_DATA flickering at its 0.84 km/h floor: lateral-only steering into a stop whose race refusal (rq1 ok0) is
+  stamped at card's first standstill carState, then (frames stopped, frames moving) runs and a stop, all before pandad's
+  next wire (100 ms), so the refusal is still the newest wire at each later stop; then the stop and the pull-away."""
+  (stopped, moving), *more = runs
+  phases = WARM + [(1, STOPPED, True, (True, True), ('now', True, False), PCM, {}),
+                   (stopped - 1, STOPPED, True, (False, False), None, PCM),
+                   (moving, PULL, True, 'follow', None, PCM)]
+  for stopped, moving in more:
+    phases += [(stopped, STOPPED, True, (False, False), None, PCM), (moving, PULL, True, 'follow', None, PCM)]
+  return phases + [(3, STOPPED, True, (False, False), None, PCM),
+                   (200, STOPPED, True, (False, False), (False, False), PCM),
+                   (5, PULL, True, 'follow', None, PCM),
+                   (30, PULL2, True, 'follow', (True, True), PCM)]
+
+
+# (frames stopped, frames moving) before the last stop; 10 ms frames. caf12f78e kept only the stop that was open, so a
+# later stop opening more than 50 ms after the refusal's stamp reset the latch (the 30+30 .. 20+60 ms cases).
+CHATTER = {'10+10 ms': ((1, 1),), '20+20 ms': ((2, 2),), '30+30 ms': ((3, 3),), '30+40 ms': ((3, 4),),
+           '40+40 ms': ((4, 4),), '20+60 ms': ((2, 6),), 'three stops 30+30, 10+10 ms': ((3, 3), (1, 1)),
+           'one-frame flicker for 80 ms': ((1, 1),) * 4}
+
+
+@pytest.mark.parametrize('case', CHATTER)
+def test_a_second_stop_before_the_next_wire_keeps_the_latch(case):
+  w = World(ti_re_cp())
+  with retention_results() as held:
+    assert w.run(chatter(*CHATTER[case])) == [], case
+  assert sum(held) >= 6 and not w.f.failed
+  with retention_results(enabled=False):
+    assert World(ti_re_cp()).run(chatter(*CHATTER[case]))  # without the retention (caa35bfac) the race resets it
+
+
+def test_a_refusal_produced_while_moving_between_two_stops_still_resets():
+  # stop A with a withdrawn request, then a refusal produced 40 ms into the motion (the panda saw the car moving: a
+  # genuine refusal) and stop B 20 ms later: card resets on the refusal, as before
+  w = World(ti_re_cp())
+  cleared = w.run(WARM + [
+    (3, STOPPED, True, (False, False), ('now', False, False), PCM, {}),
+    (4, PULL, True, 'follow', None, PCM),
+    (1, PULL, True, 'follow', ('now', True, False), PCM, {}),
+    (1, PULL, True, 'follow', None, PCM),
+    (10, STOPPED, True, (False, False), None, PCM),
+  ])
+  assert cleared and cleared[0][0] == cleared[0][1] and w.f.failed  # at the refusal, while moving
+
+
 MAIN_PRESS = [
   (20, STOPPED, False, (False, False), (False, False), PCM),   # idle at a standstill
   (25, STOPPED, True, (True, False), (True, False), PCM),      # armed: selfdrived asks, the panda acks and refuses
