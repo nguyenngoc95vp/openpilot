@@ -8,19 +8,14 @@ from openpilot.starpilot.aol.intent import AolCardIntent, AOL_TOGGLE, ButtonType
 # safety-mode switch's canBusMissing/commIssue/controlsMismatch and the TI's CAN_TMO (41--0 06:26:50.8, 45--0
 # 06:25:27.9). They no longer use up the arm; it waits for a steady, healthy drive and then requests lateral once.
 # The panda decides with its own one boot grant (mazda_stock_aol.h: moving, no pedal, a fresh host request).
-TI_RE_STARTUP_MIN_MPS = 4.5                  # about 10 mph
+# Steady means moving in D (the panda's own vehicle_moving, carState.standstill false) with no speed, wheel or hand
+# limit: lateral-only steers from the first motion, and the car controller yields to the driver's hands at crawl speed
+# (carcontroller.LatOnlyCrawlYield). The dwell stays: the boot grant is one per boot and stays pending until the host's
+# next request, so the arm waits for motion that lasts; 16 of 94 moving runs at the December drive starts and in
+# parking lots lasted 1 s or less (logs/tools/zs-inv-real/chatter.txt).
 TI_RE_STARTUP_DWELL_NS = 1_000_000_000       # every startup condition held this long, on card's clock
 TI_RE_STARTUP_RETRIES = 3                    # re-arms after a refused startup arm, only while the panda never granted
 TI_RE_STARTUP_RETRY_GAP_NS = 2_000_000_000   # between two startup arms
-# No arm while the driver turns the wheel harder than openpilot's own command yields to (the engaged
-# CarControllerParams.STEER_DRIVER_ALLOWANCE). Not steeringPressed: the TI's 6-count threshold is crossed by hands just
-# guiding the wheel, which read 8-16 counts in town (true in 85 % of the frames at the arm speed in 45--0, 79 % in 41--0).
-TI_RE_STARTUP_MAX_DRIVER_TORQUE = 15
-# Nor in the middle of a turn: the arm starts lateral-only steering (and its "Steering Assist On" chime), and the TI
-# then ramps toward up to 700 counts while the driver turns. In the December drives the first steady 1 s at 10 mph came
-# with the wheel at +101 deg (route 3f, 18:44:57), +33 and -30 deg (40, 49, then 65-72 deg within 3 s); with this
-# limit 13 of 15 drives arm at the same moment, the other two 2.2 s and 0.7 s later (a real-world judge's scan).
-TI_RE_STARTUP_MAX_STEER_ANGLE_DEG = 45.
 
 
 def _ti_re(cp) -> bool:
@@ -227,10 +222,11 @@ class MazdaStockCardIntent(AolCardIntent):
                 state.steerFaultPermanent or state.accFaulted or (self.cancel_held and any(self.settings.cancel_actions)))
 
   def _ti_re_startup(self, state, *, healthy, available, now_ns, fault_active) -> None:
-    """TI_RE startup arm, after the base update: arm once every startup condition has held for
-    TI_RE_STARTUP_DWELL_NS with no pedal pressed at the arm itself; re-arm (at most TI_RE_STARTUP_RETRIES times,
-    TI_RE_STARTUP_RETRY_GAP_NS apart) when the panda refused the arm before it ever granted, because its boot grant
-    survives a refusal (a pedal pressed before its first PEDALS frame after the request)."""
+    """TI_RE startup arm, after the base update: arm once every startup condition (readiness, no fault, D, moving,
+    CANCEL not held) has held for TI_RE_STARTUP_DWELL_NS with no pedal pressed at the arm itself; a stop restarts the
+    dwell. Re-arm (at most TI_RE_STARTUP_RETRIES times, TI_RE_STARTUP_RETRY_GAP_NS apart) when the panda refused the arm
+    before it ever granted, because its boot grant survives a refusal (a pedal pressed before its first PEDALS frame
+    after the request)."""
     recorded = self.latch_clear_count != self.startup_clear_count
     self.startup_clear_count = self.latch_clear_count
     if self.startup_latched and not self.allowed_latch:
@@ -252,10 +248,8 @@ class MazdaStockCardIntent(AolCardIntent):
       self.startup_main_source_ns = 0
       return
     steady = bool(self.startup_native_ready and not fault_active and not self._fault_inhibit and now_ns > 0 and
-                  state.gearShifter == structs.CarState.GearShifter.drive and state.vEgo >= TI_RE_STARTUP_MIN_MPS and
-                  abs(state.steeringTorque) <= TI_RE_STARTUP_MAX_DRIVER_TORQUE and
-                  abs(state.steeringAngleDeg) <= TI_RE_STARTUP_MAX_STEER_ANGLE_DEG and not state.steerFaultTemporary and
-                  not self.cancel_held)
+                  state.gearShifter == structs.CarState.GearShifter.drive and not state.standstill and
+                  not state.steerFaultTemporary and not self.cancel_held)
     if not steady:
       self.startup_main_source_ns = 0
     elif not self.startup_main_source_ns:

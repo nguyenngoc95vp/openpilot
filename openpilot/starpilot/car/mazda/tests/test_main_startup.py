@@ -166,32 +166,40 @@ def test_ti_re_boot_transients_restart_the_dwell_instead_of_using_up_the_arm():
   assert not stock_card.run(driving(), 2.0)
 
 
-def test_ti_re_arm_needs_one_second_steady_at_4_5_mps():
+def test_ti_re_arm_needs_one_second_of_motion_in_d():
+  # the zero-speed build: from the first motion (carState.standstill false), at a creep too; caa35bfac needed 4.5 m/s
   card = Card()
-  assert not card.run(driving(4.4), 5.0) and card.intent.startup_main_pending
-  card.run(driving(4.5), 1.0)
-  assert not card.intent.allowed_latch  # the first steady sample starts the dwell; 1.0 s has not passed yet
-  assert card.step(driving(4.5))
+  assert not card.run(driving(0., standstill=True), 5.0) and card.intent.startup_main_pending
+  card.run(driving(0.3), 1.0)
+  assert not card.intent.allowed_latch  # the first moving sample starts the dwell; 1.0 s has not passed yet
+  assert card.step(driving(0.3))
   assert card.arms == [card.now]
-  # a fault, readiness loss, too much wheel or a slower sample restarts the dwell
+  # a fault, readiness loss, a steer fault or a stop restarts the dwell
   for interrupt in ({'fault_active': True}, {'faults': ('controlsMismatch',)}):
     card = Card()
     card.run(driving(), 0.9)
     card.step(driving(), **interrupt)
     assert not card.run(driving(), 0.99) and card.run(driving(), 0.03)
-  for cs in (driving(steeringTorque=16), driving(4.4), driving(steerFaultTemporary=True), driving(steeringAngleDeg=-46.)):
+  for cs in (driving(0., standstill=True), driving(steerFaultTemporary=True)):
     card = Card()
-    card.run(driving(), 0.9)
+    card.run(driving(0.5), 0.9)
     card.step(cs)
-    assert not card.run(driving(), 0.99) and card.run(driving(), 0.03)
+    assert not card.run(driving(0.5), 0.99) and card.run(driving(0.5), 0.03)
+  # stop-and-go before the arm: each stop restarts it (16 of 94 December moving runs lasted 1 s or less)
+  card = Card()
+  for _ in range(5):
+    card.run(driving(0.6), 0.8)
+    card.run(driving(0., standstill=True), 0.3)
+  assert not card.intent.allowed_latch and card.arms == []
+  assert card.run(driving(0.6), 1.02) and len(card.arms) == 1
 
 
-def test_ti_re_hands_guiding_the_wheel_do_not_hold_off_the_arm():
-  # the TI reads 8-16 counts with hands on the wheel (steeringPressed above 6); only more than the driver allowance waits
-  card = Card()
-  assert card.run(driving(steeringTorque=12, steeringPressed=True), 1.1)
-  card = Card()
-  assert not card.run(driving(steeringTorque=-20, steeringPressed=True), 5.0) and card.intent.startup_main_pending
+def test_ti_re_hands_on_the_wheel_do_not_hold_off_the_arm():
+  # the TI reads 8-16 counts with hands guiding the wheel; with the crawl-speed yield in the car controller the hands
+  # no longer matter to the arm at all (caa35bfac waited above 15 units: 45--0 armed 1.25 s later, at 06:25:36.662)
+  for torque in (12, -20, 30):
+    card = Card()
+    assert card.run(driving(steeringTorque=torque, steeringPressed=True), 1.1), torque
 
 
 @pytest.mark.parametrize('pedal', ('brakePressed', 'gasPressed'))
@@ -204,13 +212,13 @@ def test_ti_re_waits_for_the_pedal_to_be_released(pedal):
   assert len(card.arms) == 1
 
 
-@pytest.mark.parametrize('angle', (100., -100., 46.))
-def test_ti_re_never_arms_in_a_turn(angle):
-  # route 3f 12-10 18:44:57: the first steady second at 5 m/s came with the wheel at +101 deg
+@pytest.mark.parametrize('angle', (300., -300., 46.))
+def test_ti_re_arms_in_a_turn(angle):
+  # parking lots: route 43 would arm at 350 deg, 44 at 545 (logs/tools/zs/zs_startup_scan.txt); lateral-only then
+  # steers from the first motion and yields to the driver's hands at crawl speed
   card = Card()
-  assert not card.run(driving(5.0, steeringAngleDeg=angle), 5.0) and card.arms == [] and card.intent.startup_main_pending
-  card.run(driving(5.0, steeringAngleDeg=45.), 1.0)
-  assert card.step(driving(5.0, steeringAngleDeg=45.)) and len(card.arms) == 1
+  card.run(driving(1.5, steeringAngleDeg=angle, steeringTorque=30.), 1.0)
+  assert card.step(driving(1.5, steeringAngleDeg=angle, steeringTorque=30.)) and len(card.arms) == 1
 
 
 @pytest.mark.parametrize('gear', ('reverse', 'park', 'neutral'))
