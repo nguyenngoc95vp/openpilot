@@ -71,3 +71,46 @@ class SentryParams:
 @pytest.mark.parametrize("started,enabled,expected", [(True, True, False), (False, True, True), (False, False, False)])
 def test_sentry_process_is_offroad_only(started, enabled, expected):
   assert sentry_mode(started, SentryParams(enabled), car.CarParams.new_message(), SimpleNamespace()) is expected
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_bluetooth_daemon_is_param_gated(enabled):
+  from openpilot.system.manager.process_config import bluetooth_enabled
+  params = SimpleNamespace(get_bool=lambda key: enabled if key == "BluetoothEnabled" else False)
+  assert bluetooth_enabled(False, params, car.CarParams.new_message(), SimpleNamespace()) is enabled
+
+
+@pytest.mark.parametrize(
+  "started,driver_view,audio_test,expected",
+  [(True, False, False, True), (False, True, False, True), (False, False, True, True), (False, False, False, False)],
+)
+def test_soundd_runs_for_drive_view_and_bluetooth_audio_test(started, driver_view, audio_test, expected):
+  from openpilot.system.manager.process_config import soundd_run
+  values = {"IsDriverViewEnabled": driver_view, "BluetoothAudioTestActive": audio_test}
+  params = SimpleNamespace(get_bool=lambda key: values.get(key, False))
+  assert soundd_run(started, params, car.CarParams.new_message(), SimpleNamespace()) is expected
+
+
+def test_wheel_controls_daemon_runs_at_background_priority():
+  assert managed_processes["wheel_controlsd"].nice == 19
+
+
+@pytest.mark.parametrize(
+  "enabled,screen_management,standby_mode,wake_button,expected",
+  [
+    (False, False, False, False, False),
+    (True, False, False, False, True),
+    (False, True, True, True, True),
+    (False, True, True, False, False),
+  ],
+)
+def test_wheel_controls_daemon_is_opt_in_or_screen_wake_gated(enabled, screen_management, standby_mode, wake_button, expected):
+  from openpilot.system.manager.process_config import wheel_controls_enabled
+  values = {
+    "WheelControlsEnabled": enabled,
+    "ScreenManagement": screen_management,
+    "StandbyMode": standby_mode,
+    "StandbyWakeButton": wake_button,
+  }
+  params = SimpleNamespace(get_bool=lambda key: values.get(key, False))
+  assert wheel_controls_enabled(False, params, car.CarParams.new_message(), SimpleNamespace()) is expected
