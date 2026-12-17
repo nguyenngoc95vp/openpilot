@@ -385,6 +385,13 @@ def _require_flm_offroad(params: Params | None = None) -> None:
     raise FLMAnalysisCancelled("FLM analysis stopped because the vehicle went onroad.")
 
 
+
+
+def _require_flm_lane_centering_off(params: Params | None = None) -> None:
+  params = params or Params(return_defaults=True)
+  if params.get_bool("LaneCentering"):
+    raise FLMAnalysisCancelled("FLM analysis requires Lane Centering to be off.")
+
 def flm_analyzer_running() -> bool:
   process = FLM_ANALYZER_PROCESS
   if process is not None and process.poll() is None:
@@ -557,6 +564,7 @@ def start_flm_background_analysis(route_names: list[str], footage_paths: list[st
   segment_ranges = normalize_segment_ranges(route_names, segment_ranges)
   try:
     _require_flm_offroad()
+    _require_flm_lane_centering_off()
   except FLMAnalysisCancelled:
     return False
 
@@ -2398,11 +2406,16 @@ def _render_report_html(report: dict[str, Any]) -> str:
   )
 
 
+def _init_param_enabled(init_data: dict[str, str], key: str) -> bool:
+  return init_data.get(key, "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def analyze_routes(route_names: list[str], footage_paths: list[str], feedback: dict[str, Any] | None = None,
                    report_id: str | None = None, segment_ranges: dict[str, dict[str, int | None]] | None = None) -> dict[str, Any]:
   ensure_flm_workspace()
   params = Params(return_defaults=True)
   _require_flm_offroad(params)
+  _require_flm_lane_centering_off(params)
   report_id = report_id or f"flm-{int(time.time())}"
   feedback = feedback or {}
   segment_ranges = normalize_segment_ranges(route_names, segment_ranges)
@@ -2420,8 +2433,11 @@ def analyze_routes(route_names: list[str], footage_paths: list[str], feedback: d
   skipped_segments = 0
   last_skipped_segment = ""
   last_skip_reason = ""
+  lane_centering_excluded_segments = 0
+  lane_centering_excluded_routes: dict[str, int] = {}
   for idx, source in enumerate(sources, start=1):
     _require_flm_offroad(params)
+    _require_flm_lane_centering_off(params)
     _write_flm_status({
       "pid": os.getpid(),
       "startedAt": time.time(),
@@ -2469,6 +2485,14 @@ def analyze_routes(route_names: list[str], footage_paths: list[str], feedback: d
       skipped_segments += 1
       continue
     _require_flm_offroad(params)
+    _require_flm_lane_centering_off(params)
+    if _init_param_enabled(segment_init, "LaneCentering"):
+      lane_centering_excluded_segments += 1
+      lane_centering_excluded_routes[source.route] = lane_centering_excluded_routes.get(source.route, 0) + 1
+      skipped_segments += 1
+      last_skipped_segment = source.segment
+      last_skip_reason = "Lane Centering was enabled in the recorded route."
+      continue
     if segment_car_params is not None:
       car_params_candidates.append(segment_car_params)
     if segment_init and not init_data:
@@ -2480,7 +2504,19 @@ def analyze_routes(route_names: list[str], footage_paths: list[str], feedback: d
     all_samples.extend(segment_samples)
     processed_segments += 1
 
+  for route, count in sorted(lane_centering_excluded_routes.items()):
+    warnings.append(
+      f"{route}: excluded {count} segment(s) because Lane Centering was enabled when they were recorded. "
+      "Turn it off before recording routes for FLM."
+    )
+
   if not car_params_candidates:
+    if lane_centering_excluded_segments:
+      excluded_routes = ", ".join(sorted(lane_centering_excluded_routes))
+      raise RuntimeError(
+        "All selected FLM segments were recorded with Lane Centering enabled and were excluded. "
+        f"Turn Lane Centering off, record a fresh route, and try again ({excluded_routes})."
+      )
     raise RuntimeError("No carParams were found in the selected routes.")
 
   _require_flm_offroad(params)
@@ -2619,6 +2655,9 @@ def analyze_routes(route_names: list[str], footage_paths: list[str], feedback: d
       "processedSegments": processed_segments,
       "skippedSegments": skipped_segments,
       "usedQlogFallback": used_qlog,
+      "laneCenteringExcludedSegments": lane_centering_excluded_segments,
+      "laneCenteringExcludedRoutes": lane_centering_excluded_routes,
+      "laneCenteringRequiredOff": True,
     },
     "primaryPathKey": path_decision["primaryPathKey"],
     "selectedPathKey": path_decision["primaryPathKey"],
