@@ -860,3 +860,70 @@ class ModelManager:
       self.params_memory.put(DOWNLOAD_PROGRESS_PARAM, "Downloading...")
     else:
       self.params_memory.put(DOWNLOAD_PROGRESS_PARAM, "Updated!")
+
+
+# Compatibility surface for the newer Galaxy API while this branch remains on
+# the v24 Tinygrad/model artifact generation. Chestnut/Big model operations are
+# deliberately fail-closed until the v25 runtime migration is completed.
+MODEL_LAB_DOWNLOAD_PARAM = "ModelLabModelToDownload"
+ACTIVE_BIG_MODEL_PARAM = "ActiveBigModel"
+ACTIVE_BIG_MODEL_NAME_PARAM = "ActiveBigModelName"
+ACTIVE_BIG_MODEL_VERSION_PARAM = "ActiveBigModelVersion"
+ACTIVE_SMALL_MODEL_PARAM = "ActiveSmallModel"
+ACTIVE_SMALL_MODEL_NAME_PARAM = "ActiveSmallModelName"
+ACTIVE_SMALL_MODEL_VERSION_PARAM = "ActiveSmallModelVersion"
+DISABLED_MODEL_PROFILE = "none"
+
+
+def model_accelerator_artifact_filename(model_key: str, accelerator: str = "chestnut") -> str:
+  key = canonical_model_key(model_key)
+  return f"{key}_driving_{str(accelerator or '').strip().lower()}_tinygrad.pkl"
+
+
+def get_model_profile(params, profile: str) -> tuple[str, str, str]:
+  if profile not in ("small", "big"):
+    raise ValueError(f"Unknown model profile: {profile}")
+  if profile == "big":
+    # v24 artifacts/runtime on this branch do not support Big/Chestnut profiles.
+    return "", "", ""
+  def _read(key):
+    try:
+      value = params.get(key)
+    except Exception:
+      return ""
+    if isinstance(value, bytes):
+      return value.decode("utf-8", errors="ignore").strip()
+    return str(value or "").strip()
+  model_key = canonical_model_key(_read(ACTIVE_SMALL_MODEL_PARAM) or _read("DrivingModel") or _read("Model") or DEFAULT_MODEL_KEY)
+  if model_uses_external_gpu(model_key):
+    return "", "", ""
+  model_name = _read(ACTIVE_SMALL_MODEL_NAME_PARAM) or _read("DrivingModelName") or model_key
+  model_version = _read(ACTIVE_SMALL_MODEL_VERSION_PARAM) or _read("DrivingModelVersion") or _read("ModelVersion")
+  return model_key, model_name, model_version
+
+
+def disable_big_model_profile(params) -> None:
+  params.put(ACTIVE_BIG_MODEL_PARAM, DISABLED_MODEL_PROFILE)
+  for key in (ACTIVE_BIG_MODEL_NAME_PARAM, ACTIVE_BIG_MODEL_VERSION_PARAM):
+    try:
+      params.remove(key)
+    except Exception:
+      pass
+
+
+def set_model_profile(params, profile: str, model_key: str, model_name: str = "", model_version: str = "") -> None:
+  if profile != "small":
+    raise ValueError("Big/Chestnut model profiles are unavailable on the v24 runtime.")
+  canonical_key = canonical_model_key(model_key)
+  if not canonical_key or model_uses_external_gpu(canonical_key):
+    raise ValueError(f"Model {canonical_key!r} is not supported by the on-device v24 profile.")
+  params.put(ACTIVE_SMALL_MODEL_PARAM, canonical_key)
+  params.put(ACTIVE_SMALL_MODEL_NAME_PARAM, model_name or canonical_key)
+  if model_version:
+    params.put(ACTIVE_SMALL_MODEL_VERSION_PARAM, model_version)
+  params.put("Model", canonical_key)
+  params.put("DrivingModel", canonical_key)
+  params.put("DrivingModelName", model_name or canonical_key)
+  if model_version:
+    params.put("ModelVersion", model_version)
+    params.put("DrivingModelVersion", model_version)
