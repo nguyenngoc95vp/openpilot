@@ -299,8 +299,15 @@ export const PersonalityProfiles = {
       <p v-if="busy" role="status" class="gx-personalities__live">Saving…</p>
       <p v-if="!data && !error" role="status">Loading profiles…</p>
       <template v-if="data">
+        <div class="gx-alert gx-alert--warn" role="note">
+          <div class="gx-alert__icon" aria-hidden="true">!</div>
+          <div class="gx-alert__body">
+            <strong>Mazda TI1 curve integration is not enabled in this branch.</strong>
+            <span>The Acceleration, Braking, and Following curves below can be saved and edited, but the current Mazda TI1 controller does not consume these new profile curves. They do not change the car's control behavior. Legacy Jerk settings are separate and may still be active.</span>
+          </div>
+        </div>
         <p v-if="!roadStateKnown" role="note">Driving state is not confirmed. Editing is temporarily disabled.</p>
-        <p v-else-if="isOnroad" role="note">Changes to the active profile can take effect immediately and alter acceleration, braking, or following behavior. Make adjustments only when it is safe, and stay ready to take control.</p>
+        <p v-else-if="isOnroad" role="note">Do not tune while driving. Legacy Jerk settings may change the current controller's response immediately; stay ready to take control.</p>
         <div v-if="data.migration_required" role="alert" class="gx-personalities__error">
           <p>Stored profiles need migration before editing.</p>
           <button type="button" class="gx-btn" :disabled="locked || isOnroad" @click="migrate">Migrate profiles</button>
