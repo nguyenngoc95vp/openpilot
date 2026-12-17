@@ -1562,3 +1562,21 @@ def test_select_report_path_persists_manual_override(tmp_path):
   assert selected["pathSelectionSource"] == "manual"
   assert selected["primaryPathKey"] == "cleanup_pass"
   assert selected["suggestions"] == [baseline_suggestion]
+
+
+def test_analysis_requires_lane_centering_off(tmp_path):
+  module, fake_params_cls = _load_flm_workspace_module(tmp_path)
+  fake_params_cls._store = {"LaneCentering": True}
+
+  with pytest.raises(module.FLMAnalysisCancelled, match="Lane Centering"):
+    module._require_flm_lane_centering_off()
+  assert module.start_flm_background_analysis(["route"], [str(tmp_path)]) is False
+
+
+def test_init_param_enabled_accepts_boolean_values(tmp_path):
+  module, _ = _load_flm_workspace_module(tmp_path)
+
+  assert module._init_param_enabled({"LaneCentering": "1"}, "LaneCentering")
+  assert module._init_param_enabled({"LaneCentering": "true"}, "LaneCentering")
+  assert not module._init_param_enabled({"LaneCentering": "0"}, "LaneCentering")
+  assert not module._init_param_enabled({}, "LaneCentering")
