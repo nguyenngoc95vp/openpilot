@@ -175,3 +175,7 @@ The target-specific settings catalog was merged additively with the StarPilot so
 - v25 Tinygrad, compiler, modeld, and artifact generation remain unported.
 - Mazda controlsd, longitudinal planner/MPC, lane-centering control implementation, Mazda DBC, panda safety, TI1, and vehicle tuning remain on the target versions.
 - No full build, Python/UI test suite, Comma 4 startup test, or parked vehicle test has been executed from this connector environment.
+
+## Personality profile UI safety notice
+
+The mobile Galaxy Personality Profiles page now displays a persistent warning that the acceleration, braking, and following curves are not consumed by the current Mazda TI1 controller. The on-road note also warns that the separate legacy Jerk controls may affect the existing controller immediately. This avoids presenting stored profile curves as an active driving feature while the Mazda planner integration remains intentionally unported.
