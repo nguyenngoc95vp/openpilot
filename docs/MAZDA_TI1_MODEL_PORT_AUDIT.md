@@ -149,3 +149,29 @@ This is a catalog/resource verification, not an on-device inference test. A down
 ## Validation boundary
 
 GitHub file writes and tree comparisons completed. The connector environment does not run the repository's Python/C++ build or execute Comma 4 hardware. No CI workflow run or parked-device test is claimed. The branch is a source integration candidate awaiting a real build/test run, not a device-ready release.
+
+## Phase 3 integration update — 2026-12-17
+
+Additional compatibility work completed:
+
+- Integrated StarPilot's screen-management Device runtime into selfdrive/ui/ui_state.py while retaining the Mazda branch's existing UIState class. Brightness offsets, onroad/offroad brightness, standby wake events, wheel-button wake, turn-signal wake, and GPU-load screen hold are now represented in the runtime implementation.
+- Added Bluetooth audio-test process gating to soundd; Bluetooth manager remains parameter-gated.
+- Completed the wheel/favorite action integration by syncing favorite_slots.py, including onroad-safe action filtering and dispatch into the opt-in wheel controller.
+- Added process-gate tests for Bluetooth audio, Bluetooth daemon, and wheel-control daemon; added screen-settings, screen-runtime, wheel-controller, model-lab, personality-profile, device-settings, and Galaxy action tests.
+- Added a guard to FLM so it refuses to start while Lane Centering is enabled, rechecks during analysis, excludes recorded segments captured with Lane Centering enabled, and reports why segments were skipped. This is an offline analysis safeguard; it does not change vehicle control.
+- Synced Galaxy settings-profile UI and its styles. The mobile PWA source tree (66 files) and Galaxy component tree (76 files) now match the StarPilot-dev source tree.
+- Added a v24 model inventory document at docs/MAZDA_TI1_V24_MODEL_CATALOG.md.
+
+### Settings catalog filtering
+
+The target-specific settings catalog was merged additively with the StarPilot source catalog. I retained the target's existing Mazda-specific entries and limits. I removed entries whose underlying control/runtime was deliberately not ported (for example, newer dynamic longitudinal acceleration-curve controls, non-Mazda manufacturer options, and hardware features not integrated in this branch), so the UI does not advertise unimplemented controls.
+
+## Final compatibility boundary
+
+- Galaxy, Bluetooth, wheel controls, device/screen management, navigation presentation, v24 catalog inventory, and FLM analysis safeguards have source changes on this branch.
+- The new wheel controller and screen-management behavior remain opt-in and require device testing.
+- Longitudinal personality profiles are represented in Galaxy/helper code, but the source planner/MPC changes that consume them were not ported. Do not interpret the profile editor as a validated change to Mazda longitudinal behavior.
+- Model Lab / Big / Chestnut execution remains disabled by the v24 compatibility shim on this Comma 4 target.
+- v25 Tinygrad, compiler, modeld, and artifact generation remain unported.
+- Mazda controlsd, longitudinal planner/MPC, lane-centering control implementation, Mazda DBC, panda safety, TI1, and vehicle tuning remain on the target versions.
+- No full build, Python/UI test suite, Comma 4 startup test, or parked vehicle test has been executed from this connector environment.
