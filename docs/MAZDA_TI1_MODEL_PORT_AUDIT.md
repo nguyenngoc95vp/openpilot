@@ -122,3 +122,30 @@ The source branch is not a safe drop-in for the Mazda TI1 target:
 - Navigation tranche: source files copied; tests added, not yet executed here.
 - Driving-control and v25 model migration: audited and intentionally held back due concrete compatibility blockers.
 - No merge into the original base branch and no Comma 4 installation has been performed.
+
+## V24 catalog verification — 2026-12-17
+
+The Resources repository used by this target is `firestar5683/StarPilot-Resources`, branch `Models`. Its root `model_names_v24.json` was fetched and parsed.
+
+- The v24 manifest contains **94 model entries**.
+- Manifest versions: v8 (7), v9 (3), v10 (5), v11 (30), v12 (11), v14 (1), v15 (28), v16 (9).
+- The Resources `Models` tree contains a corresponding v24 driving artifact for all 94 manifest IDs, as either a full PKL or multipart artifact set.
+- 13 entries publish an explicit SHA-256 and size in the manifest; one is explicitly marked non-external-GPU (`tr16223`). The remaining modern v15/v16 entries without GPU metadata are not promoted as checksum-verified by this audit.
+- 12 entries are explicitly marked `uses_external_gpu: true`: `lebowski3`, `tt-driving`, `tee-time`, `bmrlnapv2`, `happybirthday`, `berightthere`, `remove-avgpoolv1` through `remove-avgpoolv4`, `rdf-driving`, and `sad`. These are not appropriate for a Comma 4 without the required external GPU.
+- The target ModelManager already requests only `v24`, filters to the supported artifact format, and supports the root v24 whole/multipart artifact layout. **No v25 manifest switch or model-runtime upgrade is needed merely to expose the v24 catalog.**
+
+This is a catalog/resource verification, not an on-device inference test. A downloadable catalog entry is not proof that every model is performant or safe on the Mazda CX-8. Keep external-GPU entries disabled and retain the built-in model as the fallback.
+
+## Additional Phase 2 implementation — 2026-12-17
+
+- Added Galaxy mobile PWA shell, component library, views, Bluetooth, logs, Sentry, device, system tools, maps, and V-ASM screens from StarPilot-dev.
+- Added the missing source controller-action, screen-settings, personality-profile, model-lab, and longitudinal-mode helper modules required by the new Galaxy backend.
+- Added the wheel-controller daemon and package, gated by `WheelControlsEnabled` or the explicit screen-standby wake-button settings. The feature defaults off unless the owner enables it.
+- Added process-manager gating for Bluetooth audio test playback and opt-in wheel-controller operation.
+- Added the missing source Params registry entries (additive only; existing target/Mazda keys and defaults were preserved).
+- Merged 55 missing StarPilot settings-catalog entries into the existing target catalog. Existing target-specific entries and differing Mazda-relevant limits were preserved.
+- Synced wheel-controller, favorite-slot, Model Lab, screen-settings, and longitudinal-personality tests; added process-config tests for Bluetooth/wheel gates.
+
+## Validation boundary
+
+GitHub file writes and tree comparisons completed. The connector environment does not run the repository's Python/C++ build or execute Comma 4 hardware. No CI workflow run or parked-device test is claimed. The branch is a source integration candidate awaiting a real build/test run, not a device-ready release.
