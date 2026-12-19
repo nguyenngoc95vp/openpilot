@@ -330,11 +330,45 @@ def test_a_stop_right_after_a_short_creep_keeps_the_latch(creep_steps):
 
 @pytest.mark.parametrize('v', (TI_RE_LAT_ONLY_RESUME_MPS, 5.0))
 def test_a_refusal_at_3_mps_or_more_still_resets_on_its_own_step(v):
+  # no stop in the 200 ms before the refusal: the call returns at the moving early return, before the short-creep hold
+  # (its 3 m/s bound is reached by the next two tests)
   w = World(ti_re_cp())
   assert w.run(WARM + [(20, cs_of(v), True, 'follow', (True, True), PCM)]) == []
   with retention_results() as held:
     cleared = w.run([(20, cs_of(v), True, 'follow', (True, False), PCM)])
   assert cleared and cleared[0][0] == cleared[0][1] and w.f.failed and not any(held)
+
+
+@pytest.mark.parametrize('v', (2.9, TI_RE_LAT_ONLY_RESUME_MPS, 5.0))
+def test_the_short_creep_hold_after_a_stop_is_only_below_3_mps(v):
+  """The short-creep hold's speed bound, inside the 200 ms after a stop's motion where the hold is looked at: the token
+  lost at a 1 s stop (no grant since, so Dom's stop retention has no baseline), moving again at v, and the first wire
+  produced after the motion refusing lateral. Below 3 m/s it is held while at most 50 ms old and resets 60 ms after its
+  stamp; at 3 m/s or more it resets on its own step."""
+  w = World(ti_re_cp())
+  assert w.run(WARM + [(5, STOPPED, True, (False, False), None, PCM),
+                       (100, STOPPED, True, (False, False), (False, False), PCM),
+                       (5, cs_of(v), True, 'follow', None, PCM)]) == []
+  with retention_results() as held:
+    cleared = w.run([(20, cs_of(v), True, 'follow', (True, False), PCM)])
+  t, stamp, (reset, _, _) = cleared[0]
+  assert reset and w.f.failed
+  if v < TI_RE_LAT_ONLY_RESUME_MPS:
+    assert t == stamp + mazda_aol.STANDSTILL_REFUSAL_LEAD_NS + STEP and sum(held) == 6
+  else:
+    assert t == stamp and not any(held)
+
+
+@pytest.mark.parametrize('v', (TI_RE_LAT_ONLY_RESUME_MPS, 5.0))
+def test_a_refusal_at_speed_right_after_a_spurious_stop_resets_on_its_own_step(v):
+  # one standstill carState while steering at v (an ENGINE_DATA glitch), then a genuine refusal 90 ms into the motion,
+  # inside the 200 ms where the short-creep hold is looked at: at 3 m/s or more it is not held
+  w = World(ti_re_cp())
+  w.run(WARM)
+  assert w.run([(1, STOPPED, True, 'follow', None, PCM), (9, cs_of(v), True, 'follow', None, PCM)]) == []
+  with retention_results() as held:
+    cleared = w.run([(10, cs_of(v), True, 'follow', ('now', True, False), PCM)])
+  assert cleared and cleared[0][0] == cleared[0][1] and w.f.failed and not any(held), cleared[:1]
 
 
 def test_crawl_frames_without_a_stop_return_at_once_as_at_speed():
