@@ -1,5 +1,6 @@
 from opendbc.car import structs
-from opendbc.car.mazda.stock_aol import TI_RE_SAFETY_PARAM, qualified, temporary_restriction, ti_re_qualified
+from opendbc.car.mazda.stock_aol import (TI_RE_LAT_ONLY_RESUME_MPS, TI_RE_SAFETY_PARAM, qualified, temporary_restriction,
+                                         ti_re_qualified)
 from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.aol.policy import AolVehiclePolicy
 from openpilot.starpilot.aol.wire import SAFETY_SERVICE, decode_safety
@@ -271,6 +272,14 @@ def retain_standstill_refusal(feedback, sm, cp, cs, axis, now_ns, *, current, co
   instead (its availability pause while that refusal is the newest wire) Dom's ordinary-warning retention keeps the latch,
   as before. P is not held: Dom's AOL ends the latch in P whatever happens here (its axis is unacknowledged there).
 
+  The panda can also decide a stop card has not seen yet: after a short creep (or ENGINE_DATA flickering at its floor) the
+  next stop's race refusal reaches card while its carState still reads moving, with no stop open for it and no grant since
+  the last one for Dom's stop retention. So in the STANDSTILL_REFUSAL_AFTER_MOTION_NS after a stop's motion, below
+  TI_RE_LAT_ONLY_RESUME_MPS, a refusal is also held while it is at most STANDSTILL_REFUSAL_LEAD_NS old (from card's
+  standstill, within that time, the stop's own window covers it); older, it decides as before. A longer creep has had a
+  grant (Dom's stop retention), and frames with no stop in the last 200 ms still return at once. selfdrived's axis may
+  still show lateral active for one axis lifetime after the wire (it has not read the refusal yet).
+
   card calls this on every frame and meets each wire about ten times (pandad writes at 10 Hz). At a stop nearly every wire
   is not a lateral-only refusal (the request withdrawn; at an engaged stop granted, or LONG) and can never be held: such a
   wire is decoded once and its stamp ends the calls that meet it again, before the CarParams, carState, axis and panda
@@ -328,8 +337,8 @@ def retain_standstill_refusal(feedback, sm, cp, cs, axis, now_ns, *, current, co
       not feedback.session or str(axis.sessionId) != feedback.session or not producer or
       str(axis.intentProducerSessionId) != producer or feedback.signature is None or
       (str(axis.intentProducerSessionId), int(axis.intentIntegrityEpoch)) != feedback.signature[14:16] or
-      str(axis.faultReason) != 'none' or not axis.nativeAcknowledged or axis.lateralActive or
-      axis.desiredLongitudinal or axis.longitudinalActive or
+      str(axis.faultReason) != 'none' or not axis.nativeAcknowledged or
+      axis.lateralActive and now_ns - wire_ns > AXIS_MAX_AGE_NS or axis.desiredLongitudinal or axis.longitudinalActive or
       not 0 < axis.sourceCarStateMonoTime <= now_ns or now_ns - axis.sourceCarStateMonoTime > AXIS_MAX_AGE_NS):
     return False
   # what leaving the stop brings: wrongGear (N, R), reverseGear (R), doorOpen, seatbeltNotLatched; nothing else
@@ -350,7 +359,8 @@ def retain_standstill_refusal(feedback, sm, cp, cs, axis, now_ns, *, current, co
   stamp = int(native.observedMonoTime)
   if left:  # produced around this stop's first standstill carState, before selfdrived's withdrawal reached pandad
     return bool(abs(stamp - standstill_ns) <= STANDSTILL_REFUSAL_LEAD_NS and (not moved_ns or stamp < moved_ns))
-  return bool(stamp >= standstill_ns - STANDSTILL_REFUSAL_LEAD_NS and (not moved_ns or stamp < moved_ns) or
+  return bool(not standstill and cs.vEgo < TI_RE_LAT_ONLY_RESUME_MPS and 0 <= now_ns - stamp <= STANDSTILL_REFUSAL_LEAD_NS or
+              stamp >= standstill_ns - STANDSTILL_REFUSAL_LEAD_NS and (not moved_ns or stamp < moved_ns) or
               any(start - STANDSTILL_REFUSAL_LEAD_NS <= stamp < moved and now_ns - moved <= STANDSTILL_REFUSAL_AFTER_MOTION_NS
                   for start, moved in getattr(feedback, 'mazda_ended_stops', ())))
 

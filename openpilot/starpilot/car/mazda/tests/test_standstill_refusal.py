@@ -20,7 +20,7 @@ import pytest
 
 from opendbc.car import gen_empty_fingerprint, structs
 from opendbc.car.mazda.interface import CarInterface
-from opendbc.car.mazda.stock_aol import native_observation, temporary_restriction
+from opendbc.car.mazda.stock_aol import TI_RE_LAT_ONLY_RESUME_MPS, native_observation, temporary_restriction
 from opendbc.car.mazda.values import CAR
 from openpilot.cereal import log, messaging
 from openpilot.selfdrive.selfdrived.events import Events
@@ -272,18 +272,80 @@ def test_a_second_stop_before_the_next_wire_keeps_the_latch(case):
     assert World(ti_re_cp()).run(chatter(*CHATTER[case]))  # without the retention (caa35bfac) the race resets it
 
 
-def test_a_refusal_produced_while_moving_between_two_stops_still_resets():
-  # stop A with a withdrawn request, then a refusal produced 40 ms into the motion (the panda saw the car moving: a
-  # genuine refusal) and stop B 20 ms later: card resets on the refusal, as before
+@pytest.mark.parametrize('gap_ms', (20, 60))
+def test_a_refusal_produced_while_moving_is_held_only_into_a_stop_within_50_ms(gap_ms):
+  # stop A with a withdrawn request, then a refusal produced 40 ms into the motion and stop B `gap_ms` later. Below 3 m/s
+  # card holds a refusal while it is at most 50 ms old (the panda may have seen stop B first); a stop inside that time
+  # makes it B's race refusal, decided by the first wire after B's motion (the token lost: reset within 50 ms of it, no
+  # torque meanwhile); a stop after it finds it 60 ms old: reset then, no later. (bdce8bc75: reset at the refusal.)
+  k = gap_ms // 10
   w = World(ti_re_cp())
   cleared = w.run(WARM + [
     (3, STOPPED, True, (False, False), ('now', False, False), PCM, {}),
     (4, PULL, True, 'follow', None, PCM),
     (1, PULL, True, 'follow', ('now', True, False), PCM, {}),
-    (1, PULL, True, 'follow', None, PCM),
+    (k - 1, PULL, True, 'follow', None, PCM),
     (10, STOPPED, True, (False, False), None, PCM),
   ])
-  assert cleared and cleared[0][0] == cleared[0][1] and w.f.failed  # at the refusal, while moving
+  refusal = w.wire.stamp
+  if gap_ms > 50:
+    assert cleared and cleared[0][0] == refusal + gap_ms * MS and cleared[0][1] == refusal and w.f.failed
+    return
+  assert cleared == [] and not w.f.failed
+  cleared = w.run([(100, STOPPED, True, (False, False), (False, False), PCM),
+                   (5, PULL, True, 'follow', None, PCM),
+                   (30, PULL2, True, 'follow', (True, False), PCM)])
+  t, wire_stamp, (reset, _, _) = cleared[0]
+  assert reset and t == wire_stamp + mazda_aol.STANDSTILL_REFUSAL_LEAD_NS + STEP and w.f.failed
+
+
+CREEP = cs_of(0.3)
+
+
+def creep_then_stop(creep_steps):
+  """The final safety judge's short creep (logs/tools/zs-final-safety-1/tests/test_zsf_creep_race.py): lateral-only
+  steering, a 1 s stop (rq0 wires), a creep of creep_steps x 10 ms in which selfdrived asks from its 3rd step, and
+  pandad's next cycle 10 ms before card's next standstill carState refusing the request (the panda already reads the
+  stop): no grant since the last stop, so Dom's stop retention has no baseline; then the stop and the pull-away."""
+  return WARM + [(100, STOPPED, True, (False, False), (False, False), PCM),
+                 (2, CREEP, True, (False, False), None, PCM),
+                 (creep_steps - 3, CREEP, True, (True, False), None, PCM),
+                 (1, CREEP, True, (True, False), ('now', True, False), PCM, {}),   # the race wire, card still moving
+                 (1, STOPPED, True, (True, False), None, PCM),
+                 (9, STOPPED, True, (False, False), None, PCM),
+                 (200, STOPPED, True, (False, False), (False, False), PCM),
+                 (5, PULL, True, 'follow', None, PCM),
+                 (30, PULL2, True, 'follow', (True, True), PCM)]
+
+
+@pytest.mark.parametrize('creep_steps', (5, 8, 12))
+def test_a_stop_right_after_a_short_creep_keeps_the_latch(creep_steps):
+  # bdce8bc75 reset the latch at the race wire (the judge's FINDING); now it is held while card still reads moving and
+  # from card's standstill as that stop's race refusal
+  w = World(ti_re_cp())
+  with retention_results() as held:
+    assert w.run(creep_then_stop(creep_steps)) == []
+  assert not w.f.failed and w.f.lateral_only_baseline and sum(held) >= 10
+
+
+@pytest.mark.parametrize('v', (TI_RE_LAT_ONLY_RESUME_MPS, 5.0))
+def test_a_refusal_at_3_mps_or_more_still_resets_on_its_own_step(v):
+  w = World(ti_re_cp())
+  assert w.run(WARM + [(20, cs_of(v), True, 'follow', (True, True), PCM)]) == []
+  with retention_results() as held:
+    cleared = w.run([(20, cs_of(v), True, 'follow', (True, False), PCM)])
+  assert cleared and cleared[0][0] == cleared[0][1] and w.f.failed and not any(held)
+
+
+def test_crawl_frames_without_a_stop_return_at_once_as_at_speed():
+  # the short-creep hold looks only at the 200 ms after a stop's motion: a crawl with no stop before it costs what a frame
+  # at speed costs (no wire decode, no CarParams check, no validation)
+  w = World(ti_re_cp())
+  w.run(WARM)
+  with retention_calls() as counts, retention_results() as held:
+    w.run([(200, cs_of(1.0), True, 'follow', (True, True), PCM)])
+  assert len(held) == 200 and not any(held)
+  assert counts['cp'] == 0 and counts['validate'] == 0 and counts['decode'] == 0, counts
 
 
 MAIN_PRESS = [
@@ -311,8 +373,9 @@ def test_a_pull_away_150_ms_after_the_press_with_the_refusal_still_the_newest_wi
                 (30, PULL2, True, 'follow', (True, True), PCM)]) == []
 
 
-def test_a_refusal_from_a_wire_produced_after_the_motion_resets_at_once():
-  # the token was lost at the stop: the first wire produced while moving refuses; card resets then, not later
+def test_a_refusal_from_a_wire_produced_after_the_motion_resets_within_50_ms():
+  # the token was lost at the stop: the first wire produced while moving refuses; below 3 m/s card holds it while it is at
+  # most 50 ms old (a refusal the panda may have decided at a stop card has not seen yet), then resets: no later
   w = World(ti_re_cp())
   cleared = w.run(WARM + [
     (5, STOPPED, True, (False, False), None, PCM),
@@ -323,7 +386,7 @@ def test_a_refusal_from_a_wire_produced_after_the_motion_resets_at_once():
   pull_away = w.t - 4 * STEP
   cleared = w.run([(30, PULL2, True, 'follow', (True, False), PCM)])
   t, wire_stamp, (reset, _, _) = cleared[0]
-  assert reset and t == wire_stamp > pull_away  # the step the refused wire arrived
+  assert reset and wire_stamp > pull_away and t == wire_stamp + mazda_aol.STANDSTILL_REFUSAL_LEAD_NS + STEP
   assert w.f.failed
 
 
@@ -551,16 +614,17 @@ def test_what_leaving_the_stop_does_not_cover(case):
   assert left_at(probe, cs, stop, probe.t, events, fields) is False, case
 
 
-def race_retained(*, cs=STOPPED, axis=None, feedback=None, flags=None, events_age_ns=0, axis_source_age_ns=0, **wire):
+def race_retained(*, cs=STOPPED, axis=None, feedback=None, flags=None, events_age_ns=0, axis_source_age_ns=0,
+                  wire_age_ns=5 * MS, **wire):
   """The retention called directly at the stop-instant race (lateral-only steering into a stop; at the first standstill
   carState the axis is withdrawn and the newest wire refuses lateral, stamped 5 ms before) with one thing changed: the
-  carState, axis fields, feedback fields, the call's flags, the events' or the axis source's age, or the wire."""
+  carState, axis fields, feedback fields, the call's flags, the events', the axis source's or the wire's age, or the wire."""
   w = World(ti_re_cp())
   w.run(WARM)
   w.t += STEP
   w.seq += 1
   w.axis = (w.t, False, False)
-  w.wire = Wire(**{'stamp': w.t - 5 * MS, 'requested': True, 'allowed': False, **wire})
+  w.wire = Wire(**{'stamp': w.t - wire_age_ns, 'requested': True, 'allowed': False, **wire})
   sm, _ = w.sm(PCM)
   state = sm['aolAxisState']
   if axis or axis_source_age_ns:
@@ -598,7 +662,7 @@ GUARDS = {
   'axis fault critical': {'axis': {'faultReason': 'critical'}},
   'axis availability pause': {'axis': {'faultReason': 'availabilityPause'}},
   'axis not acknowledged': {'axis': {'nativeAcknowledged': False}},
-  'axis lateral active': {'axis': {'lateralActive': True}},
+  'axis lateral active one axis lifetime after the wire': {'axis': {'lateralActive': True}, 'wire_age_ns': 35 * MS},
   'axis LONG desired': {'axis': {'desiredLongitudinal': True}},
   'axis LONG active': {'axis': {'longitudinalActive': True}},
   'axis source older than AXIS_MAX_AGE_NS': {'axis_source_age_ns': AXIS_MAX_AGE_NS + 1},
@@ -613,6 +677,9 @@ GUARDS = {
 
 def test_the_race_alone_is_retained_by_the_direct_call():
   assert race_retained() is True
+  # selfdrived's axis may still show the grant before the refusal for one axis lifetime after the wire
+  assert race_retained(axis={'lateralActive': True}, wire_age_ns=AXIS_MAX_AGE_NS) is True
+  assert race_retained(axis={'lateralActive': True}, wire_age_ns=AXIS_MAX_AGE_NS + MS) is False
 
 
 @pytest.mark.parametrize('guard', GUARDS)
@@ -623,7 +690,8 @@ def test_each_guard_alone_stops_the_retention(guard):
 
 
 def test_a_refusal_while_creeping_without_a_stop_is_left_to_doms_stop_retention():
-  # unchanged from caa35bfac: Dom's _angle_stop_intent_current holds it below 3 m/s with a lateral baseline
+  # unchanged from caa35bfac: with no stop in the last 200 ms this retention returns at once (as at speed); Dom's
+  # _angle_stop_intent_current holds the refusal below 3 m/s with a lateral baseline
   w = World(ti_re_cp())
   with retention_results() as held:
     assert w.run(WARM + [(30, cs_of(1.5), True, 'follow', (True, False), PCM)]) == []
@@ -646,12 +714,14 @@ def test_the_refusal_must_be_stamped_from_50_ms_before_the_stop_until_the_first_
     probe.run(WARM)
     first_standstill = probe.t + STEP
     assert retained(probe, STOPPED, first_standstill - lead * MS, first_standstill) is held, lead
-  # after a stop: a wire stamped at or after the first moving carState was produced after the panda saw the motion
+  # after a stop: a wire stamped at or after the first moving carState was produced after the panda saw the motion; below
+  # 3 m/s it is held only while it is at most 50 ms old (the panda may have seen a next stop first)
   probe = World(cp)
   probe.run(WARM + [(20, STOPPED, True, (False, False), (False, False), PCM)])
   moved = probe.t + STEP
   assert retained(probe, PULL, moved - 10 * MS, moved, desired=True)
-  assert not retained(probe, PULL, moved, moved, desired=True)
+  assert retained(probe, PULL, moved, moved, desired=True)
+  assert not retained(probe, PULL, moved, moved + 60 * MS, desired=True)
   # and from 200 ms after the motion the stop's refusal is not looked at any more
   later = moved + mazda_aol.STANDSTILL_REFUSAL_AFTER_MOTION_NS
   assert retained(probe, PULL2, later - 100 * MS, later, desired=True) is False
