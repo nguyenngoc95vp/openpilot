@@ -86,21 +86,23 @@ class Drive:
     self.am, self.frame, self.now = AlertManager(), 0, 10_000_000_000
     self.log = []  # (t_s, text1, text2, sound, status, visual, priority, alert_type, size)
     self.camera = False
+    self.inhibit = False  # the lateral-only gate's decision on the last step (selfdrived's lateral_inhibit term)
 
   def step(self, *, enabled=False, active=False, armed=True, desired=None, main=True, gear='drive', can_valid=True,
-           events=(), alerts=(), buttons=(), seconds=0.01, aol_enabled=True, ti=False):
+           events=(), alerts=(), buttons=(), seconds=0.01, aol_enabled=True, ti=False, v=20., standstill=False):
     for _ in range(max(1, round(seconds * 100))):
       self.frame += 1
       self.now += 10_000_000
       clear = set()
-      cs = structs.CarState(canValid=can_valid, canTimeout=not can_valid, gearShifter=gear, vEgo=20., carFaultedNonCritical=ti)
+      cs = structs.CarState(canValid=can_valid, canTimeout=not can_valid, gearShifter=gear, vEgo=v, standstill=standstill,
+                            carFaultedNonCritical=ti)
       cs.cruiseState.available = main
       cs.buttonEvents = [structs.CarState.ButtonEvent(type=b, pressed=True) for b in buttons]
       cs = cs.as_reader()
       ev = Events()
       for name in events:
         ev.add(name)
-      self.hooks.lateral_only_inhibit(cs, active=enabled, armed=armed)
+      self.inhibit = self.hooks.lateral_only_inhibit(cs, active=enabled, armed=armed, now_ns=self.now)
       out = self.hooks.aol_cues(list(alerts), clear, CS=cs, intent=NS(lateralArmed=armed), enabled=enabled,
                                 lateral_active=active, events=ev, entries=tuple(self.am.alerts.values()),
                                 frame=self.frame, now_ns=self.now,
@@ -432,6 +434,94 @@ def test_cues_wait_for_and_never_sit_above_other_alerts():
   assert d.log[-1][1] == 'Steering Assist Off'
   assert d.step(armed=False, alerts=[DISENGAGE]).alert_text_1 == ''
   d.step(armed=False, seconds=3)
+  assert d.texts() == [('Steering Assist Off', 'Car Camera Unavailable')]
+
+
+# ---- stops and pull-aways under the zero-speed build's gate (LateralOnlyGate: withheld only at a standstill, outside D,
+# door, belt); card keeps the latch through a stop (stock_aol.temporary_restriction, aol.retain_standstill_refusal) ------
+
+def lateral_only_stop(d, stop_s, **kw):
+  """Lateral-only steering at walking pace into a stop and away again: withheld from the first standstill carState
+  (desired and active False), the latch held, steering again about 0.1 s after the first motion (the panda's grant)."""
+  d.step(armed=True, active=True, v=1., seconds=1, **kw)
+  d.step(armed=True, desired=False, v=0., standstill=True, seconds=stop_s, **kw)
+  assert d.inhibit and d.hooks.lateral_only_gate.paused
+  d.step(armed=True, v=0.3, seconds=0.1, **kw)
+  assert not d.inhibit
+  d.step(armed=True, active=True, v=1., seconds=2, **kw)
+
+
+def test_stops_and_pull_aways_are_silent():
+  d = Drive()
+  d.step(enabled=True, armed=True, active=True, seconds=1)  # armed by an engagement, then lateral-only
+  d.step(armed=True, active=True, seconds=2)
+  for stop_s in (0.05, 2., 60.):
+    lateral_only_stop(d, stop_s)
+  # engaged: steering at the standstill too (never gated), so no warning
+  d.step(enabled=True, armed=True, active=True, v=1., seconds=1)
+  d.step(enabled=True, armed=True, active=True, v=0., standstill=True, seconds=30)
+  assert not d.inhibit
+  d.step(enabled=True, armed=True, active=True, v=1., seconds=2)
+  # a brake at a stop: the disengage chime only, lateral-only on from the first motion
+  d.step(enabled=True, armed=True, active=True, v=0., standstill=True, seconds=2)
+  d.step(armed=True, desired=False, v=0., standstill=True, alerts=[DISENGAGE], events=[EventName.pedalPressed])
+  d.step(armed=True, desired=False, v=0., standstill=True, seconds=3)
+  d.step(armed=True, v=0.3, seconds=0.1)
+  d.step(armed=True, active=True, v=1., seconds=2)
+  assert d.texts() == []
+  assert all(entry[3] in (AudibleAlert.none, AudibleAlert.disengage) for entry in d.log)
+
+
+def test_a_main_press_at_a_standstill_says_steering_assist_on_at_the_first_motion():
+  # the press opens the gate's 300 ms window for the panda's pending grant; steering starts at the first motion
+  d = Drive()
+  d.step(armed=False, desired=False, v=0., standstill=True, seconds=2)
+  d.step(armed=True, v=0., standstill=True, buttons=[ButtonType.mainCruise])
+  assert not d.inhibit
+  d.step(armed=True, v=0., standstill=True, seconds=0.3)
+  d.step(armed=True, desired=False, v=0., standstill=True, seconds=5)
+  assert d.inhibit and d.texts() == []
+  d.step(armed=True, v=0.3, seconds=0.1)
+  d.step(armed=True, active=True, v=1., seconds=2)
+  assert d.texts() == [('Steering Assist On', '')]
+
+
+def test_the_camera_at_a_lateral_only_stop_is_told_at_the_pull_away():
+  # the car camera faults while the car stands: nothing is requested there, so nothing is refused, but the panda clears
+  # its token; card keeps the latch through the stop and drops it at the first wire after the motion (refused): AolCues'
+  # Off cue (the stop is a hold that began while steering), named for the camera while it is still faulted
+  def drive(back_before_pull_away):
+    d = Drive()
+    d.step(enabled=True, armed=True, active=True, seconds=1)
+    d.step(armed=True, active=True, v=1., seconds=2)
+    d.step(armed=True, desired=False, v=0., standstill=True, seconds=1)
+    d.camera = True
+    d.step(armed=True, desired=False, v=0., standstill=True, seconds=10)
+    d.camera = not back_before_pull_away
+    d.step(armed=True, desired=False, v=0., standstill=True, seconds=2)
+    assert d.texts() == []                                   # the latch is still up at the stop
+    d.step(armed=True, v=0.3, seconds=0.15)                  # requested, refused
+    d.step(armed=False, v=0.8, seconds=3)                    # card drops the latch at that wire
+    return d
+  d = drive(back_before_pull_away=False)
+  assert d.texts() == [('Steering Assist Off', 'Car Camera Unavailable')]
+  d.camera = False
+  d.step(armed=False, v=0., standstill=True, desired=False, seconds=3)
+  assert d.texts()[1:] == [('Steering Assist Available', REARM_HINT)]
+  assert drive(back_before_pull_away=True).texts() == [('Steering Assist Off', REARM_HINT)]
+
+
+def test_a_main_press_at_a_standstill_refused_for_the_camera_is_told_at_the_pull_away():
+  # the window's requests are refused (the camera); card holds the latch through the stop (its retention cannot tell
+  # why the panda refused at a standstill) and drops it at the first refused wire after the motion: one camera Off cue
+  d = Drive()
+  d.camera = True
+  d.step(armed=False, desired=False, v=0., standstill=True, seconds=2)
+  d.step(armed=True, v=0., standstill=True, buttons=[ButtonType.mainCruise], seconds=0.31)
+  d.step(armed=True, desired=False, v=0., standstill=True, seconds=5)
+  assert d.texts() == []
+  d.step(armed=True, v=0.3, seconds=0.15)
+  d.step(armed=False, v=0.8, seconds=3)
   assert d.texts() == [('Steering Assist Off', 'Car Camera Unavailable')]
 
 
