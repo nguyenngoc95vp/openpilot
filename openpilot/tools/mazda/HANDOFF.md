@@ -88,7 +88,7 @@ verify.py pandad                           # prints the on-device pandad build s
   changes what the car is queried for at fingerprinting, which AOL depends on, so that needs a drive).
 
 
-## Always-on lateral from 0 mph: the zero-speed build (2026-12-15; rebased onto 346cc9ab0 2026-12-19, branch `sp7-zero-speed-r`)
+## Always-on lateral from 0 mph: the zero-speed build (2026-12-15; rebased onto 346cc9ab0 and finished with F1-F3 2026-12-19, branch `sp7-zero-speed-r`)
 
 The owner's ask: "making the always on lat always on from 0mph up to speed then down to 0mph". Built on caa35bfac (the
 December build, deployed and not driven yet) from `logs/tools/zs/SPEC-ZS.md` (Z1-Z8, with its evidence tools and outputs
@@ -99,13 +99,13 @@ in `logs/tools/zs/`; the build's acceptance runs in `logs/tools/zs/build/`): ce4
 wire), bb59464dd (every guard of card's retention pinned by a test), 909377590 (card's retention reads each wire it
 cannot hold once: the stop frames' CPU), 3a04067e1 (card's hold pinned for the belt and R/N/P), 74be7c08d (the earlier
 stop's window and a wire without the panda inventory pinned) and this note's corrections. Two final judges on bc2ca8452
-(`logs/tools/zs-final-safety-1`, `logs/tools/zs-final-realworld-1`) approve with no blocker; the corrections and the two
-latch drops they found (a shift, door or belt right after a stop; a stop right after a very short creep) are in this
-note since the commit after bc2ca8452. Torque Interceptor + radar emulation car only (`stock_aol.ti_re_qualified`, `marked_only` where it is
-AOL-specific; the car controller's part, built while the experience is still 0, as `pcm_cruise`): param 0 and every
-other car run what they ran before. Python only: no panda firmware, pandad or schema change.
-It replaces the December low-speed rules below (the startup arm's 10 mph, the 4.5/7 mph gate with its wheel and hand wait,
-"MAIN at a standstill cannot arm"); the December sections say so where they describe them.
+(`logs/tools/zs-final-safety-1`, `logs/tools/zs-final-realworld-1`) approve with no blocker; the two latch drops they
+found (a shift, door or belt right after a stop; a stop right after a very short creep) and the startup arm's wheel are
+the follow-ups F1-F3 below. Torque Interceptor + radar emulation car only (`stock_aol.ti_re_qualified`, `marked_only`
+where it is AOL-specific; the car controller's part, built while the experience is still 0, as `pcm_cruise`): param 0 and
+every other car run what they ran before. Python only: no panda firmware, pandad or schema change.
+It replaces the December low-speed rules below (the startup arm's 10 mph and hand limit, the 4.5/7 mph gate with its
+wheel and hand wait, "MAIN at a standstill cannot arm"); the December sections say so where they describe them.
 
 **The rebase onto 346cc9ab0 (2026-12-19).** The deployed build (the safety fix build b9d564bdd and the Torque Interceptor
 warning, the two sections below) is the base now: branch `sp7-zero-speed-r` is 346cc9ab0 plus zs's ten code commits,
@@ -114,7 +114,8 @@ cherry-picked in order with `-x` (each message ends with the zs commit it came f
 (bb59464dd), 39855c392 (909377590), 17e620c2f (3a04067e1), a9b29f9c7 (74be7c08d). Every pick conflicted in prebuilt.json
 only (each receipt regenerated from the index); no code conflict, and every code file equals `git merge-tree --write-tree
 346cc9ab0 6bc099527`'s. zs's four HANDOFF commits (caf12f78e, 9259cf677, bc2ca8452, 6bc099527) are this section and the
-December edits below. Two integration commits, then this note (tools and outputs: `logs/tools/zr/`, `REBASE.md`):
+December edits below. Two integration commits, then bdce8bc75, this note (tools and outputs: `logs/tools/zr/`,
+`REBASE.md`):
 - 453fd50c9, one re-arm hint: the safety fix build's Off cue after a latch lost while engaged and its "Steering Assist
   Available" said "Cycle MAIN while moving, or press SET" (`steer_status.REARM_HINT`), AolCues' Off cue (zs) "Cycle MAIN or
   press SET". A MAIN press at a standstill arms now, so REARM_HINT says "Cycle MAIN or press SET" and AolCues shows
@@ -124,6 +125,27 @@ December edits below. Two integration commits, then this note (tools and outputs
   engaged stop and a brake at a stop are silent; a MAIN press at a standstill gives "Steering Assist On" at the first
   motion; the car camera faulting during a lateral-only stop, and a standstill MAIN press refused for the camera, are told
   at the pull-away. Mutants killed: AolCues not counting the gate's hold, no arm window, the December pause below 2 m/s.
+
+**The follow-ups F1-F3 (2026-12-19; spec `logs/tools/zr/SPEC-ZR.md`, tools and outputs `logs/tools/zr/fu/`).** Each is its
+own commit with its tests, so any one can be dropped:
+- 1e2850515 **F1**, the first chime of a drive waits for the wheel within 45 deg: the startup arm's 1 s of motion in D
+  counts only while the wheel is within 45 deg (caa35bfac's limit, `TI_RE_STARTUP_MAX_STEER_ANGLE_DEG`); turning past it
+  restarts the second, as a stop does. The startup arm only: no speed floor or hand limit comes back, the gate has no wheel
+  condition (lateral-only steers from 0.5 mph at any angle once armed) and a MAIN press arms in a turn.
+- acca71fe8 **F2**, a shift to N or R, a door or the belt right after a stop keeps the latch: card's retention keeps the
+  stop's own race refusal (stamped within 50 ms of the stop's first standstill carState, the stop begun in D with the doors
+  shut and the belt latched) through N, R, a door or the belt and the events they bring (wrongGear, reverseGear, doorOpen,
+  seatbeltNotLatched). One wire: pandad's next one requests nothing. P is not held: Dom's AOL drops the latch in P anyway
+  (below).
+- a14e926b4 **F3**, a stop right after a short creep keeps the latch: in the 200 ms after a stop's motion, below 3 m/s, card
+  also holds a refusal while it is at most 50 ms old (the panda saw the next stop first), and accepts the axis still
+  showing lateral active for one axis lifetime after the wire. The final safety judge's prototype, narrowed to that window
+  (the prototype read carState.vEgo on every moving frame: +5.4k instructions per call for no difference in the judge's
+  runs).
+What they turned up on the way (each verified, see Known gaps): a shift into **P drops the latch** (Dom's AOL; 346cc9ab0
+too: selfdrived's axis is unacknowledged in P from its first step and card resets), with no cue at the next D; on 51--0
+the startup arm waited for the gas lift-off (11:58:06.5-40.3), not for the wheel; the belt at a stop is already kept
+by Dom's ordinary-warning retention when selfdrived pauses for it.
 
 What the rebase checked, point by point (code read, then tests and replays; `REBASE.md` has the line references):
 - The safety fix build's warning "Steering Unavailable" (S3) cannot start from this gate: the gate never withholds engaged
@@ -141,10 +163,11 @@ What the rebase checked, point by point (code read, then tests and replays; `REB
   (card's retention reads the steer faults; test_nothing_else_reads_the_flag passes).
 - The camera's excuse (S2) is engaged only and unchanged. In lateral-only a camera fault that starts while the car stands
   clears the panda's token with nothing refused at the standstill; card resets the latch at the first refused wire after
-  the motion, about 0.1-0.2 s into the pull-away, and AolCues' Off cue plays there, "Car Camera Unavailable" while the
-  fault lasts. A MAIN press at a standstill during the fault is held by card's retention like the stop-instant race (it
-  reads no camera flag) and told the same way at the pull-away. At a crawl see the known gaps.
-- The speed controller under MRCC and the takeover limit (S1): nothing here touches longitudinal code.
+  the motion, about 0.1-0.2 s into the pull-away (with F3 up to 50 ms later), and AolCues' Off cue plays there, "Car Camera
+  Unavailable" while the fault lasts. A MAIN press at a standstill during the fault is held by card's retention like the
+  stop-instant race (it reads no camera flag) and told the same way at the pull-away. At a crawl see the known gaps.
+- The speed controller under MRCC and the takeover limit (S1): nothing here touches longitudinal code. F1-F3 touch only
+  card's startup arm and its standstill retention (`stock_intent.py`, `aol.retain_standstill_refusal`).
 
 Verified after the rebase (`logs/tools/zr/`): `verify.py check --range 346cc9ab0..HEAD`, the ELF check and `verify.py
 compiled` clean; the 12 planned groups pass once; Dom's full AOL suite 13,538 passed with the 28 baseline reds; zs's final
@@ -159,81 +182,82 @@ yield, the request from the first motion and to the last moving frame), plus rep
 3 m/s; a cold-started segment's first On cue); CPU per step within -0.5..+0.1 % of 346cc9ab0. Comparisons with caa35bfac
 below hold for 346cc9ab0: neither later build changed the lateral-only gate, the startup arm or the car controller's
 steering.
+Verified after F1-F3 (`logs/tools/zr/fu/`): `verify.py check --range 346cc9ab0..HEAD` (64 ok before the HANDOFF commit:
+16 commits x receipt, ELF, compiled, mapping), the ELF check and `verify.py compiled` clean; the 13 planned groups pass
+once (`groups_planned.log`: opendbc-mazda 382, car-interfaces 14, car-interfaces-openpilot 7, fw-fingerprint 14,
+safety-mazda 92, aol-mazda 344, starpilot-mazda 692, card 5, lateral-ti 86, starpilot-lateral 968, selfdrived 113, ui-mazda
+31, tools-mazda 73); Dom's full AOL suite not re-run (F1-F3 change only the Mazda port's `stock_intent.py` and `aol.py`;
+Dom's Mazda cases are the aol-mazda group); zs's judges' card, selfdrived and startup tests 34 passed with the same five
+race-window events failing as at the rebase (`judges_zsj_fu.txt`); zs's acceptance replays and probes, the judges' stop
+matrix, creep race and random drives, the startup replays, the selfdrived replays with an edited carState and CPU as in
+Measured; card and selfdrived over all 114 AOL-era rlogs against bdce8bc75 (`equiv/compare.txt`): selfdrived 0
+differences, card only F1's open-loop startup retries.
 
-**What the driver notices** (corrected after the judges; open-loop numbers are from the December drives replayed with
-this build's own code, 17 routes, 1.46 h of MAIN on, not engaged, in D).
-- Lateral-only steering from a creep of about 0.5 mph (0.84 km/h, about a sixth of walking pace: the first speed this
-  car's ENGINE_DATA reports, where the panda's `vehicle_moving` starts) up to speed and back down to the last moving
-  frame of a stop, and from the first roll again. No torque at a dead stop (the panda permits lateral-only only while
-  moving; see "Firmware"): the command drops to 0 at once. At the last moving frame of 67 lateral-only stops it was 14
-  counts median and 100+ at 13 of them (up to 392 with the wheel straight while parking, 4a 06:37:44.96; up to 246 in a
-  turn, 40 19:18:51.97 at 429 deg; open-loop replays with this build's code, not logged commands), so the wheel can
-  twitch at a stop, in a turn or not.
-- At normal stops the latch is kept and stops and pull-aways are silent, in every test and simulation (0 drops in 840
-  stop timings, `logs/tools/zs-final-safety-1/tests/stop_matrix.py`). No drive has run this build's stop handling:
-  December's only two lateral-only stops with the latch armed (43--6 13:15:20, 49--12 19:56:28) ran 9ecb1b6fd, which
-  kept requesting through the stop, and both lost the latch. Rare cases at the stop instant still drop it:
-  - a commIssue, selfdrivedLagging, the parking brake or CANCEL in the ~100 ms after a stop where the panda raced
-    selfdrived, a card stall over 50 ms there, or the panda's token lost at the stop: the Off cue plays, or nothing when
-    a soft-disable alert is already up;
-  - a shift out of D (N, R, P), a door opened or the belt unlatched in that ~100 ms: no cue at all (the Off cue needs D,
-    and door and belt are soft disables). A 3-point turn with an immediate D -> R as the car stops then needs a MAIN
-    cycle. In December it happened only when parking at the end of a drive (45 06:41:35.90, N 10 ms after the stop;
-    43 13:20:25.33, 4b 09:25:29.85, 4c 09:37:47.65 in the qlogs). `logs/tools/zs-final-realworld-1/test_zsfrw_shift.py`:
-    15/15 reset at 20-90 ms, kept at 120 and 300 ms and without the race;
-  - a stop right after a creep of about 20-140 ms, or ENGINE_DATA flickering at its 0.5 mph floor: 2-12 of 120 timings
-    in the simulation (`logs/tools/zs-final-safety-1/tests/test_zsf_creep_race.py`, `stop_matrix.py` B and C); the Off
-    cue, or nothing if lateral was not active in the last 2 s. No motion run under 300 ms between stops in the 217
-    rlogs.
-  MAIN recovers in every case.
-- Start of a drive: "Steering Assist On" after 1 s of continuous rolling in D at a moment with neither pedal pressed (a
-  stop restarts the second; with the gas held it waits for the lift-off), once the system is ready (12-16 s after
-  power-on), at any speed, wheel angle or hand torque. On a drive that starts at speed that is about when it came before
-  (the log replays: 0 to 1.25 s earlier). In the December parking lots it would have come 2-8 s after the first roll
-  (43: 3.6 s, 44: 4.7 s, 4c: 7.6 s) with the wheel at up to 545 deg: the wheel can start moving right after the chime,
-  mid-manoeuvre. It also arms while creeping with a door open or the belt unlatched; steering and the chime then start
-  the moment the door is shut or the belt latched while moving.
-- Below 10 mph (4.5 m/s) it steers only while your hands are relaxed. Turning out of a stop it may push against your
-  turn for a moment, sometimes firmly, before it lets go: usually light (median 58 counts) but 1 time in 10 at 330
-  counts or more and up to its full 700 when it was already steering as you took the wheel (13 of 25 turned pull-aways,
+**What the driver notices, against the deployed build (346cc9ab0).** With Turn Off Comma Screen on these are heard, not
+seen: "Steering Assist On" and "Steering Assist Off" are a short prompt sound with nothing on the dash (the text is there
+after a tap on the screen); the safety fix build's orange warnings keep their warning sound and the dash's steer-required
+light. Open-loop numbers are from the December drives replayed with this build's own code (17 routes, 1.46 h of MAIN on, not
+engaged, in D); 346cc9ab0 has caa35bfac's lateral-only rules, so "the December build" below is the deployed one.
+- **Drive start.** One "Steering Assist On" after 1 s of rolling in D with the wheel within 45 deg and neither pedal
+  pressed, once the system is ready (12-16 s after power-on), at any speed and hand torque (346cc9ab0 also waited for 10
+  mph and light hands). On a drive that starts on the street it comes when it came before or earlier: the rlog starts
+  replayed with card's own code (`fu/f1/startup_*.txt`) arm at the same moment on 41, 4f, 51 and 55 (on 4f, 51 and 55 at
+  the gas lift-off, as before), 1.25 s earlier on 45--0 and 9.8 s earlier on 50--0. With the gas held it waits for the
+  lift-off, as before.
+- **Parking lots and driveways.** The first chime waits for the first straight second: in the December lots (qlog scan,
+  approximate, `fu/f1/startup_scan_f1.txt`) at the same moment as the deployed build or earlier (47 17 s, 4c 39 s
+  earlier). Without F1 it came 2-8 s after the first roll with the wheel at up to 545 deg, mid-manoeuvre. After the arm,
+  lateral-only steers from about 0.5 mph (0.84 km/h, a sixth of walking pace) at any wheel angle (346cc9ab0: nothing below
+  4.5 mph, and after each stop nothing until 7 mph with a straight wheel and relaxed hands).
+- **Below 10 mph it yields to your hands.** It steers only while your hands are relaxed. Turning out of a stop it may push
+  against your turn for a moment, sometimes firmly, before it lets go: usually light (median 58 counts) but 1 time in 10 at
+  330 counts or more and up to its full 700 when it was already steering as you took the wheel (13 of 25 turned pull-aways,
   7 of them at 300+ counts, about 0.4 s each, 5.0 s in all; the December build 8 and 2, 6.5 s). It then ramps to 0 (25
   counts a frame, 700 -> 0 in 0.28 s) and stays 0 while your hands push more than 8 TI units either way (a resting grip
   reads 3-4 and does not hold it off); half a second after they relax it comes back, at full strength 0.7 s later. While
-  you manoeuvre it yields about once every 5 s of crawling, about a third of the yields within 2 s of the last.
-- Below 10 mph that adds up to: torque allowed 58 % of the time at 0-4.5 mph (the December build 0 %), 40 % at 4.5-7 mph
-  and 38 % at 7-10 mph (55 % and 73 %), 89 % driving straight with relaxed hands (35 %), 32 % with hands guiding the
-  wheel (44 %). Between 4.5 and 10 mph it steers less than the December build, because it yields to your hands (100+
-  counts: 133 vs 268 s per 1.46 h), and below 10 mph it fights you far less (9 vs 76 s against your hands). If that is
-  too passive, raise `STEER_LAT_ONLY_YIELD_DRIVER_TORQUE` to 12 (`Zv12`) or build `Zva` (held only while the hands
-  oppose). Both are code changes and a push, not settings: `Zva` exists only as a variant evaluated in `zs_cf_eval`.
-- With relaxed hands, not only with hands off, it can turn the wheel at walking pace: on 40--40 19:29:53-55
-  (lateral-only on 9ecb1b6fd at 2-6 mph, hands at 1-5 units) 80-466 counts moved the wheel in pulses of up to 40 deg/s,
-  from -1 to -21 deg in 2 s. In a sharp lot turn it tends to unwind the wheel toward the model's path when you loosen
-  your grip (43 13:08:58, open loop: 600-700 counts with the wheel at 300-350 deg, right after the startup chime). Hold
-  the wheel while manoeuvring.
-- Rolling backwards in D (on a hill, or after R -> D while still rolling back) above about 0.5 mph counts as moving: the
-  car reports speed without a direction (vEgoRaw is positive in R on 41--0 and 45--0), so lateral-only can steer there
-  and the startup arm can arm on it. A rollback is usually brief, but the torque controller's gain at 1 m/s is 250
-  (`latcontrol_torque.py:34-35`), so the command can reach the 700 ceiling at 10 counts a frame: hold the wheel when
-  rolling back. The December build never steered below 4.5 mph.
-- MAIN off and on at a red light arms, in D with the doors shut and the belt latched at the press, and selfdrived seeing
-  the press within about 200 ms: the On chime and steering come as you pull away. A press with a door open or the belt
-  unlatched, or a door, P or the belt within about 100 ms after it, is lost without any cue: press it again once shut
-  and latched, or while moving. Shown in the panda simulation and card's tests only (no logged MAIN press at a
-  standstill).
-- The Off cue's second line is "Cycle MAIN or press SET"; since the rebase the safety fix build's Off cue after a latch
-  lost while engaged and its "Steering Assist Available" say the same ("Cycle MAIN while moving, or press SET" before).
-- On a morning when the car's own camera faults (the safety fix build's cues): a fault that begins while lateral-only is
-  stopped is told at the pull-away, "Steering Assist Off / Car Camera Unavailable" about 0.1-0.2 s after the first roll
-  (no torque meanwhile: the panda refuses), and a MAIN press at a standstill during the fault is told the same way when
-  you pull away. Engaged nothing changes ("Steering Unavailable / Car Camera: Take the Wheel").
-- Engaged steering does not change (allowance 15, steering at a standstill as before). Above 10 mph lateral-only steers
-  as the December build except: after a stop it no longer waits for a straight wheel and relaxed hands, so it is already
-  steering through the rest of a turn out of a stop (the December gate let it through 91.9 % of the time at 10-18 mph
-  and 99.2 % above, this build 100 %; open loop, 100+ counts at 10-18 mph rise 12 %, 869 vs 773 s, with the same
-  opposition, 141 vs 139 s, but 3 of 25 turned pull-aways got a 300+ count push against the unwinding above 10 mph, 0
-  before), and there only the 8-unit allowance applies (no yield); the startup chime no longer waits for a straight
-  wheel or light hands; the Off text.
+  you manoeuvre it yields about once every 5 s of crawling. In numbers: torque allowed 58 % of the time at 0-4.5 mph (the
+  December build 0 %), 40 % at 4.5-7 mph and 38 % at 7-10 mph (55 % and 73 %), 89 % driving straight with relaxed hands
+  (35 %), 32 % with hands guiding the wheel (44 %); against your hands far less (9 vs 76 s per 1.46 h). If that is too
+  passive, see the owner decisions (Zv12, Zva).
+- **With relaxed hands, not only hands off, it can turn the wheel at walking pace**: on 40--40 19:29:53-55 (lateral-only
+  on 9ecb1b6fd at 2-6 mph, hands at 1-5 units) 80-466 counts moved the wheel in pulses of up to 40 deg/s, from -1 to -21
+  deg in 2 s. In a sharp lot turn it tends to unwind the wheel toward the model's path when you loosen your grip. Hold the
+  wheel while manoeuvring.
+- **Stops and pull-aways.** Steering down to the last moving frame of a stop and from the first roll again, with no chime
+  and no Off cue (in every test and simulation: 0 drops in 840 stop timings, and since F3 none after short creeps or
+  ENGINE_DATA flicker either). No torque at a dead stop (the panda permits lateral-only only while moving): the command
+  drops to 0 at once, so the wheel can twitch at the stop (14 counts median at the last moving frame of 67 lateral-only
+  stops, up to 392 with the wheel straight while parking, 246 in a turn; open loop). No drive has run this yet.
+- **MAIN off and on at a red light** arms, in D with the doors shut and the belt latched: the On chime and steering come
+  as you pull away (346cc9ab0: a MAIN press at a standstill did nothing; "Cycle MAIN while moving"). A press with a door
+  open or the belt unlatched, or a door, P or the belt within about 100 ms after it, is lost without any cue: press it
+  again once shut and latched, or while moving. Shown in the panda simulation and card's tests only.
+- **Rolling backwards in D** (on a hill, or after R -> D while still rolling back) above about 0.5 mph counts as moving:
+  the car reports speed without a direction, so lateral-only can steer there and the startup arm can arm on it. The
+  torque controller's gain at 1 m/s is 250, so the command can reach the 700 ceiling at 10 counts a frame: hold the wheel
+  when rolling back. 346cc9ab0 never steered below 4.5 mph.
+- **A 3-point turn** (D -> R as or right after the car stops, backing up, D): no cue, and steering returns at the first
+  roll in D (F2: before it, a shift in the ~100 ms after a stop where the panda raced selfdrived dropped the latch
+  silently). In R and N nothing steers (the gate and the panda both need D). 346cc9ab0 also kept the latch there (it
+  requested nothing at stops, so there was no race for the shift to meet); what is new is steering in the slow D legs.
+- **P drops the latch, as in 346cc9ab0.** Shifting into P (a drive-through window, waiting for someone) ends always-on
+  lateral: no cue in P, and after D again nothing steers and nothing is heard until MAIN is cycled (or SET pressed). The
+  startup chime does not come back (it is one per drive). This is Dom's AOL rule, unchanged by this build; see the owner
+  decisions.
+- **At speed** (above 10 mph) lateral-only steers as 346cc9ab0 except: after a stop it no longer waits for a straight wheel
+  and relaxed hands, so it is already steering through the rest of a turn out of a stop (open loop, 100+ counts at 10-18
+  mph rise 12 %, with the same opposition, but 3 of 25 turned pull-aways got a 300+ count push against the unwinding above
+  10 mph, 0 before), and there only the 8-unit allowance applies (no yield).
+- **On a morning when the car's own camera faults** (the safety fix build's cues): a fault that begins while lateral-only
+  is stopped is told at the pull-away, "Steering Assist Off / Car Camera Unavailable" about 0.1-0.25 s after the first roll
+  (no torque meanwhile: the panda refuses), and a MAIN press at a standstill during the fault is told the same way when you
+  pull away. Engaged nothing changes ("Steering Unavailable / Car Camera: Take the Wheel").
+- **Texts.** Every Off and "Steering Assist Available" cue says "Cycle MAIN or press SET" (346cc9ab0: "Cycle MAIN while
+  moving, or press SET" in the safety fix build's cues).
+- **What stays the same**: engaged steering (allowance 15, steering at a standstill), the speed controller and takeover
+  limit (S1), the camera excuse and its warning (S2/S3), the lateral-only camera cues' logic (S4), the Torque Interceptor
+  warning, Controls Mismatch, "Steering Assist Temporarily Unavailable" and every soft or immediate disable, the shutdown
+  tail, MAIN in P/R/N not arming.
 
 **How it works.**
 - **Gate** (`starpilot/car/mazda/selfdrive_hooks.py` `LateralOnlyGate`, one OR term in `selfdrived._decide_aol_axes`, on
@@ -249,38 +273,44 @@ this build's own code, 17 routes, 1.46 h of MAIN on, not engaged, in D).
 - **Card** keeps the latch: `stock_aol.TiReLateralOnlyHold` (card's copy of the gate: a standstill, not D, door, belt)
   stops the missing-grant timer while the gate withholds; `stock_aol.temporary_restriction` still treats a refused or
   missing grant below `TI_RE_LAT_ONLY_RESUME_MPS` (3.0 m/s, now only that bound), with a door or the belt as temporary.
-  New, `starpilot/car/mazda/aol.retain_standstill_refusal` (one Mazda call site in `TransportPauseFeedback.observe`
-  after the MAIN-arm site): the panda decides on ENGINE_DATA 10-25 ms before card's carState, so at a stop a pandad
-  cycle can publish the old request refused (rq1 ok0) before or after selfdrived's withdrawn axis arrives (the
-  stop-instant race: 2, 3 and 5 of 10 pandad phases at 10, 20 and 40 ms of host lag in the panda sim), and the arm
-  window's requests are refused the same way; caa35bfac reset the latch on both. A frame whose newest wire refuses
-  lateral only, stamped from `STANDSTILL_REFUSAL_LEAD_NS` (50 ms) before a stop's first standstill carState until before
-  its first moving one, with everything else healthy (MAIN on, cruise off, D, door, belt, CAN, steer/ACC faults, the
-  same axis session, producer and panda inventory, no immediate/soft disable, user disables only
-  pcmDisable/pedalPressed, rx/heartbeat/blocking faults clear, no LONG), keeps the latch and renews nothing; the first
-  wire produced after the motion decides as before. The stop can be the open one or an earlier one whose motion began
-  less than `STANDSTILL_REFUSAL_AFTER_MOTION_NS` (200 ms, one wire lifetime) before: ENGINE_DATA flickering at its floor
-  can stop the car again before pandad's next wire (497996f9a; the safety judge's 30+30 .. 20+60 ms stop-and-motion
-  cases reset the latch before). At speed it returns after two stamps of bookkeeping. At a stop a wire that is not a
-  lateral-only refusal (every wire of a normal stop, and of an engaged one) is decoded once and ends the call at once,
-  its stamp remembered (909377590; card meets each wire about ten times); only a refusal goes on to the checks above.
-  Each guard is pinned by a test (bb59464dd).
+  `starpilot/car/mazda/aol.retain_standstill_refusal` (one Mazda call site in `TransportPauseFeedback.observe` after the
+  MAIN-arm site): the panda decides on ENGINE_DATA 10-25 ms before card's carState, so at a stop a pandad cycle can publish
+  the old request refused (rq1 ok0) before or after selfdrived's withdrawn axis arrives (the stop-instant race: 2, 3 and 5
+  of 10 pandad phases at 10, 20 and 40 ms of host lag in the panda sim), and the arm window's requests are refused the
+  same way; caa35bfac reset the latch on both. A frame whose newest wire refuses lateral only, stamped from
+  `STANDSTILL_REFUSAL_LEAD_NS` (50 ms) before a stop's first standstill carState until before its first moving one, with
+  everything else healthy (MAIN on, cruise off, D, door, belt, CAN, steer/ACC faults, the same axis session, producer and
+  panda inventory, no immediate/soft disable, user disables only pcmDisable/pedalPressed, rx/heartbeat/blocking faults
+  clear, no LONG, the axis acknowledged and not active), keeps the latch and renews nothing; the first wire produced after
+  the motion decides as before. The stop can be the open one or an earlier one whose motion began less than
+  `STANDSTILL_REFUSAL_AFTER_MOTION_NS` (200 ms, one wire lifetime) before (497996f9a). Since F2 a stop that began in D
+  with the doors shut and the belt latched (`feedback.mazda_stop_clear`, recorded at its first standstill carState) keeps
+  its own race refusal (stamped within 50 ms either side of that carState, before the stop's motion) through N, R, a
+  door or the belt, accepting wrongGear, reverseGear, doorOpen and seatbeltNotLatched then; P, an unknown gear and every
+  other check stay as before. Since F3, in the 200 ms after a stop's motion and below 3 m/s, a refusal at most 50 ms old
+  is held too (the panda saw the next stop first; card's standstill follows within that time and the stop's own window
+  takes over), and the axis may still show lateral active for 30 ms (`AXIS_MAX_AGE_NS`) after the wire. At speed, with no
+  stop in the last 200 ms, it returns after two stamps of bookkeeping. At a stop a wire that is not a lateral-only refusal
+  (every wire of a normal stop, and of an engaged one) is decoded once and ends the call at once, its stamp remembered
+  (909377590; card meets each wire about ten times); only a refusal goes on to the checks above. Each guard is pinned by a
+  test (bb59464dd, and F2's and F3's own).
 - **Car controller** (`opendbc/car/mazda/carcontroller.py` `LatOnlyCrawlYield`, lateral-only frames only): at
   CS.out.standstill both channels send 0 at once (as without latActive): from card's first standstill carState no
   lateral-only frame is left for the panda to block while selfdrived's withdrawal is on its way (the panda reads
   ENGINE_DATA about a frame earlier, so about 4 blocked frames a stop at most are expected; 9ecb1b6fd, which requested
-  through stops, had 18-22 a stop). Below
-  `STEER_LAT_ONLY_YIELD_MAX_SPEED` (4.5 m/s), when the driver's torque opposes the last command (at least 50 counts) by more
-  than `STEER_LAT_ONLY_YIELD_DRIVER_TORQUE` (8 units), the request is 0 before the driver limit (the normal ramps, both
-  channels), held while the hands read more than 8 in either direction, released after `STEER_LAT_ONLY_YIELD_RELEASE_FRAMES`
-  (50 frames, 0.5 s) of relaxed hands or at 4.5 m/s. latActive, the latch and the panda's token stay; no alert. From the
-  same last command it only takes the command toward 0.
-- **Startup arm** (Z4, `stock_intent._ti_re_startup`): 1.0 s (`TI_RE_STARTUP_DWELL_NS`) of motion in D (carState.standstill
-  false) with readiness, no fault, no steer fault and CANCEL not held; a stop restarts it; no pedal at the arm frame, the 3
-  retries 2 s apart and the 400 ms grace are unchanged. The 4.5 m/s, 45 deg and 15-unit limits are gone. The dwell stays
+  through stops, had 18-22 a stop). Below `STEER_LAT_ONLY_YIELD_MAX_SPEED` (4.5 m/s), when the driver's torque opposes the
+  last command (at least 50 counts) by more than `STEER_LAT_ONLY_YIELD_DRIVER_TORQUE` (8 units), the request is 0 before
+  the driver limit (the normal ramps, both channels), held while the hands read more than 8 in either direction, released
+  after `STEER_LAT_ONLY_YIELD_RELEASE_FRAMES` (50 frames, 0.5 s) of relaxed hands or at 4.5 m/s. latActive, the latch and
+  the panda's token stay; no alert. From the same last command it only takes the command toward 0.
+- **Startup arm** (Z4 and F1, `stock_intent._ti_re_startup`): 1.0 s (`TI_RE_STARTUP_DWELL_NS`) of motion in D
+  (carState.standstill false) with the wheel within 45 deg (`TI_RE_STARTUP_MAX_STEER_ANGLE_DEG`, F1), readiness, no fault,
+  no steer fault and CANCEL not held; a stop or the wheel past 45 deg restarts it; no pedal at the arm frame, the 3
+  retries 2 s apart and the 400 ms grace are unchanged. caa35bfac's 4.5 m/s and 15-unit limits are gone. The dwell stays
   because the boot grant is one per boot (16 of 94 December moving runs at drive starts and in lots lasted 1 s or less).
-- **Cues**: unchanged logic. One On cue at the first activation after a disengaged arm (the startup arm at a creep; a MAIN
-  press at a standstill: at the first motion); stops and pull-aways are silent; Off only on an unexplained latch loss.
+- **Cues**: unchanged logic. One On cue at the first activation after a disengaged arm (the startup arm; a MAIN press at a
+  standstill: at the first motion); stops and pull-aways are silent; Off only on an unexplained latch loss, in D with
+  MAIN on (so not for a loss in P, R or N).
 
 **Constants** (each needs a drive before it is changed).
 
@@ -290,8 +320,10 @@ this build's own code, 17 routes, 1.46 h of MAIN on, not engaged, in D).
 | Arm window at a standstill | `selfdrive_hooks.TI_RE_STANDSTILL_ARM_REQUEST_NS` | 300 ms |
 | Card: refused/missing grant is temporary below | `stock_aol.TI_RE_LAT_ONLY_RESUME_MPS` | 3.0 m/s |
 | Card: a standstill refusal stamped from / looked at until | `aol.STANDSTILL_REFUSAL_LEAD_NS`, `STANDSTILL_REFUSAL_AFTER_MOTION_NS` | 50 ms before a stop / 200 ms after its motion (also an earlier stop's) |
+| Card (F2): the stop's race refusal through N, R, a door, the belt | `STANDSTILL_REFUSAL_LEAD_NS` | stamped within 50 ms of the stop's first standstill carState |
+| Card (F3): a fresh refusal after a stop's motion, below | `STANDSTILL_REFUSAL_LEAD_NS`, `TI_RE_LAT_ONLY_RESUME_MPS`, `runtime.AXIS_MAX_AGE_NS` | 50 ms old, 3.0 m/s, the axis active 30 ms after the wire |
 | Crawl yield: below, driver torque, command, release | `values.CarControllerParams.STEER_LAT_ONLY_YIELD_MAX_SPEED`, `_DRIVER_TORQUE`, `_MIN_COMMAND`, `_RELEASE_FRAMES` | 4.5 m/s, 8 units, 50 counts, 50 frames (0.5 s) |
-| Startup arm | `stock_intent.TI_RE_STARTUP_DWELL_NS` (motion in D) | 1.0 s |
+| Startup arm | `stock_intent.TI_RE_STARTUP_DWELL_NS` (motion in D), `TI_RE_STARTUP_MAX_STEER_ANGLE_DEG` (F1) | 1.0 s, 45 deg |
 
 **Measured** (PC, logs; `[V]` ran for this build or its fixes, `[D]` the designer's run in `logs/tools/zs/`, `[J]` a judge's
 run in `logs/tools/zs-judge-*`, `[I]` inferred).
@@ -379,47 +411,92 @@ run in `logs/tools/zs-judge-*`, `[I]` inferred).
   all killed after 74be7c08d (`mutations_final.txt`). Selfdrived, the gate, the panda sim, the availability bands and the gate/card alignment are
   untouched by the fixes (no change to selfdrive_hooks.py, stock_aol.py, selfdrived.py or the panda) and were not
   re-run.
+- [V] F1-F3 (`logs/tools/zr/fu/`, against the rebased head bdce8bc75 in `x86-zr-base` and the deployed 346cc9ab0 in
+  `x86-td`, read-only):
+  - F1 drive starts, card's own pipeline replayed (`f1/startup_f1.py` = inv-aol-always/card_intent_replay.py STARTUP=1,
+    `f1/startup_{deployed,base,f1}.txt`): 41--0 06:27:01.816 on all three; 45--0 06:25:35.414 (346cc9ab0 06:25:36.664);
+    4f--0 20:01:27.068, 51--0 11:58:40.376 and 55--0 19:44:56.221 on all three (gas lift-offs); 50--0 07:40:46.921
+    (346cc9ab0 07:40:56.696); 52--4 12:27:59.512 at -44 deg (without F1 12:27:59.092, the wheel at +464 deg 1 s before;
+    346cc9ab0 none in segments 4-5, the device 12:28:09.044). The qlog scan (`f1/startup_scan_f1.txt`, 19 starts with an
+    arm, approximate): F1 never later than caa35bfac's rule; later than without F1 on 9 (40 +0.2, 52 +0.4, 49 +2.6, 48
+    +5.7, 42 +6.7, 47 +8.7, 44 +16.9, 43 +22.3, 3f +65 s; on 3f a 47 s P stop between). `f1/negctl_f1.txt`: the new
+    startup tests fail without the wheel term.
+  - F2: zr's real selfdrived over 52--5's lateral-only stop with the carState edited and a race wire (`sd_replay_cs.py`,
+    `f2_sd/`): N and R 'none' with wrongGear (+reverseGear), a door 'none' with doorOpen, the belt 'availabilityPause'
+    (acknowledged) while the race refusal is its newest wire, P 'availabilityPause' unacknowledged from the first P step
+    (346cc9ab0's selfdrived the same, `f2_sd/sd_52_5_park_deployed.txt`). Card under those (`f2/realaxis.py`): before F2
+    N, R, the door and the belt with the axis 'none' reset at 20-90 ms (the belt with selfdrived's pause was kept by Dom's
+    ordinary-warning retention, `negctl_f2.txt`), after F2 all four kept at 20-300 ms with or without the race; P reset at
+    every timing on both (`realaxis_{base,f2}.txt`). The final real-world
+    judge's shift test with the race-window expectation updated (`f2/judge/test_zsfrw_shift_f2.txt`): 40 passed (N, R,
+    door, belt 12/12 kept at 20-90 ms; P reset). `f2/negctl_f2.txt`: 18 new cases fail with bdce8bc75's aol.py.
+  - F3: the final safety judge's runs on the head (`f3/judge/`): stop_matrix.py A, B and C 0 resets in every row (B 2-12
+    and C 2-19 of 120 before; the caa35bfac-like control 42/120); test_zsf_creep_race.py's finding inverts (kept for 50,
+    80, 120 ms creeps), its four controls pass; clean drives 95 -> 4 resets on seeds 200-214 and 104 -> 7 on 215-229, every
+    one left a model jump from 3.5-8 m/s to 0 in 10 ms (`f3/debug_b2.py`); the envelope drives (`f3/judge/
+    test_zsf_retention_props_zr.py`: the judge's P1-P7 widened only by F2's and F3's own bounds) no violation but the
+    judge's own seed 38 (P1: a wire from another panda after an identity change, failing as at bdce8bc75); held steps over
+    seeds 0-39: 7,638 at stops, 22 by F2, 442 by F3's fresh-refusal hold, 273 by its axis allowance. `f3/negctl_f3.txt`: 8
+    fail with F2's aol.py.
+  - CPU, card instructions per call of the retention (`f3/retention_instr_zr.py`, repeated on one core in
+    `retention_instr_repeat.txt`): at speed and on crawl frames with no stop 8.7k -> 9.0k, a stop's wire 10.7k -> 11.0k
+    (hit) / 20.7k -> 20.9k (miss), the race's full path 468k -> 470k; the +0.3k on the unchanged fast path is reproducible
+    (inferred: the larger frame of the function, which now has more locals; 0.006 % of a card frame). The judge's
+    prototype form cost 14.1k at speed and 17.2k at a crawl (`retention_instr_zr_v1.txt`). Per card step (`cpu/instr_summary.txt`, zs/build/bench_instr.py, 3 interleaved reps of 2000 frames): 45--8
+    +0.12 %, 4f--8 +0.12 %, 52--5 +0.10 %, 51--8 +0.22 % (min to min; one tree's reps scatter up to 0.6 %); on 51--8 the
+    difference is F1's wheel read while the bench's startup arm is still pending (each replayed segment starts as a drive
+    start): with F1's term removed it equals the base (`cpu/instr_51_8_f1split.txt`). On the car that read happens only
+    before the drive's first arm.
+  - zs's retention and stop probes (`probes_diff.txt`): every verdict as before; the frame where the axis is still
+    active at the race is now held by this retention instead of Dom's stop retention, and the token-lapsed pull-away
+    resets 60 ms later (F3, by design). zs's acceptance replays: `zs_replays/` against `zr/zs_replays/` identical but
+    one open-loop startup retry on 45--0, which F1 moves from 06:25:46.853 (the wheel at -51 deg) to 48.842
+    (`zs_replays_compare.txt`). Card and selfdrived over the AOL-era rlogs against bdce8bc75 (`equiv/compare.txt`): 114
+    rlogs, 228 comparisons: 221 with 0 differing frames, 4 failed on both trees (4f--15 and 50--18 have no carParams, as
+    at the rebase), 3 differ, all card's aolIntentWire only with sendcan identical: on 45--0, 4f--0 and 50--0 the
+    replay's open-loop startup retries (the logged panda never grants the replayed arm) that F1 keeps off a turned wheel
+    (45--0 06:25:46.853 at -51 deg -> 48.842, 4f--0 20:01:32.809 at -96 deg -> 47.710, 50--0 07:40:54.805 at -232 deg ->
+    after the segment); the first arms identical. selfdrived identical on all 112, the TI fault segments (4f--6, 42--12,
+    45--15/16) and route 50's camera faults included. No logged stop has a shift, door or belt with the latch held or a
+    short-creep race (the logged wire follows the old build's request), so F2 and F3 cannot differ there.
 
 **Known gaps, said plainly.**
 - No lateral-only torque below 0.84 km/h: the panda refuses at an exact stop (firmware below). The controller's request
   there is usually a few counts (median 14 at the last moving frame of 67 lateral-only stops), up to 392 with the wheel
   straight while parking and 246 in a turn, and Z5 sends 0 at once.
+- **P drops the latch** (Dom's AOL, in 346cc9ab0 as here; found while building F2): selfdrived's axis is
+  an unacknowledged 'availabilityPause' from the first step in P (wrongGear is excused only in N and R,
+  `runtime.known_reverse_pause`), and card's transport feedback fails on it (`transport_pause.py` observe, the
+  not-'none' branch). No cue in P (the Off cue needs D), none at the next D, no steering until MAIN is cycled or SET
+  pressed; the startup arm does not come back (one per drive). Shown with the real selfdrived and card
+  (`logs/tools/zr/fu/f2_sd/sd_52_5_park*.txt`, `fu/f2/realaxis_*.txt`), not driven: every logged shift to P had the latch
+  already off. See the owner decisions.
 - MAIN pressed in P, R or N does not arm (selfdrived asks for no lateral outside D, so the panda's pending grant
   lapses): press it in D. At a standstill in D a press arms only with the doors shut and the belt latched (the gate's
   window needs them) and with selfdrived seeing it within about 200 ms (panda sim: kept in 10/10 phases up to 200 ms of
-  lag, 6/10 at 250, 1/10 at 300); a door, P or the belt within about 100 ms after the press loses it too. A lost press
-  has no cue at all (lateral was never active): the arm is refused at the pull-away and dropped (sim S2: token lost in
-  4/4 phases).
+  lag, 6/10 at 250, 1/10 at 300); a door, P or the belt within about 100 ms after the press loses it too (F2 covers a
+  stop's race refusal, not the arm window's). A lost press has no cue at all (lateral was never active): the arm is
+  refused at the pull-away and dropped (sim S2: token lost in 4/4 phases).
 - A SET or RES below 19 mph before the startup arm still uses up the boot grant; MAIN recovers, now also at a
   standstill.
-- The startup arm also arms while creeping with a door open or the belt unlatched; steering and the On chime then start
-  when the door is shut or the belt latched while moving, possibly mid-manoeuvre.
-- The startup arm has no wheel condition: in a lot the first chime of a drive can come with the wheel turned (43
-  13:08:57.83 armed at 350 deg and 1.1 m/s with relaxed hands, open loop 600-700 counts for 1.6 s; 44 at 545 deg).
-  Owner option, not built: put the 45 deg wheel condition back on the startup arm only (not on the gate), so the first
-  chime waits for a straight wheel; steering from 0.5 mph after the arm does not change (follow-up F1, not in the
-  rebase).
+- The startup arm also arms while creeping with a door open or the belt unlatched (with the wheel within 45 deg);
+  steering and the On chime then start when the door is shut or the belt latched while moving.
 - At the stop instant the latch still drops, with an Off cue (silently when a soft-disable alert is up, which suppresses
   the cue), when a commIssue, commIssueAvgFreq, selfdrivedLagging, the parking brake or CANCEL lands inside the ~100 ms
-  the race refusal is the newest wire: the retention takes no soft or user disable but pcmDisable/pedalPressed, while a
-  stop without the race survives those (`logs/tools/zs-judge-safety/tests/test_zsj_card.py`). Left as it is: it needs
-  the event's onset inside those 100 ms at a stop where the panda raced selfdrived, and it fails safe. The safety
-  judge's optional widening (accept the availability-only events and parkBrake) is not built. A card stall of more than
-  50 ms at a stop, or a panda token lost at the stop, also resets the latch as before.
-- A shift out of D, a door or the belt inside those ~100 ms resets the latch with no cue (see "What the driver
-  notices"). New with this build: caa35bfac withdrew the request below 2 m/s, so it had no race refusal at the stop.
-  Not built: hold the race refusal through a shift, door or belt that comes after the stop (bounded by one wire; the
-  panda refuses torque at a standstill and outside D anyway), or show the Off cue at the next D
-  (`logs/tools/zs-final-realworld-1/test_zsfrw_shift.py` has the expected results; follow-up F2, not in the rebase, which
-  reproduces them: 15/15 reset at 20-90 ms).
-- A stop right after a creep of about 20-140 ms (or ENGINE_DATA flicker at its floor) can reset the latch: the next
-  stop's race refusal reaches card while its carState still reads moving, so no stop is open for that wire
-  (`aol.py` retain_standstill_refusal's moving early return and its stamp window), and Dom's stop retention has no
-  baseline without a grant since the first stop. Fails safe; not seen in the logs. Not built: the final safety judge's
-  prototype (`logs/tools/zs-final-safety-1/tests/proto_pending.py`: hold a lateral-only refusal below 3 m/s for at most
-  50 ms after its stamp while card reads moving, and accept axis.lateralActive for one AXIS_MAX_AGE_NS after the wire;
-  95 -> 4 resets over its clean random drives). It changes several retention tests by design and needs the crawl CPU
-  re-measured (follow-up F3, not in the rebase, which gives the same 95 resets seed by seed).
+  the race refusal is the newest wire: the retention takes no soft or user disable but pcmDisable/pedalPressed (and,
+  since F2, the four that leaving the stop brings), while a stop without the race survives those
+  (`logs/tools/zs-judge-safety/tests/test_zsj_card.py`). Left as it is: it needs the event's onset inside those 100 ms at
+  a stop where the panda raced selfdrived, and it fails safe. The safety judge's optional widening (accept the
+  availability-only events and parkBrake) is not built. A card stall of more than 50 ms at a stop, or a panda token lost
+  at the stop, also resets the latch as before.
+- What F2 does not cover: P (above); a gear other than D, N, R or P; a stop that began out of D, with a door open or the
+  belt unlatched (the driver shifted or opened before the car stopped: the race refusal then resets as before, no cue); a
+  refusal stamped more than 50 ms after the stop's first standstill carState; any other event at the same time.
+- What F3 does not cover: the clean random drives keep 11 resets in 30 seeds, each a model jump from 3.5-8 m/s to 0 in
+  10 ms (not a car); a creep longer than 200 ms with no grant (none in the judge's matrix: by then the panda has granted
+  and Dom's stop retention holds). And what it costs: a genuine refusal produced after a stop's motion below 3 m/s
+  now resets 50 ms later (no torque meanwhile, the panda refuses), and one decided within 50 ms before a stop is held until
+  the first wire after the next motion, as the existing gap at a stop (now also when card first meets it still moving).
 - A genuine refusal decided up to 50 ms before card's first standstill carState, or during the 300 ms arm window (a
   lapsed MAIN grant), is held until the first wire produced after the motion: no torque meanwhile (the panda has no
   token), and the Off cue comes at the pull-away. A genuine refusal while crawling with no stop in between is held by
@@ -433,9 +510,7 @@ run in `logs/tools/zs-judge-*`, `[I]` inferred).
   way this falls short of "always on" at a crawl; the knobs are 12 units (`Zv12`) or `Zva`. At or above 4.5 m/s the TI
   may still hold a turn while the driver lets the wheel unwind (45--13 06:38:19-21), unchanged.
 - Below 4.5 m/s nothing bounds the push before the yield, or the wheel's motion under relaxed hands, but the 700-count
-  ceiling and the 10-count ramp (the torque controller's KP is 250 at 1 m/s, `latcontrol_torque.py:34-35`). Owner
-  option, not built: a speed-scaled lateral-only ceiling below about 2 m/s would bound both without changing the yield
-  (the spec rejected a crawl cap on the count of opposed pull-aways, not on their size).
+  ceiling and the 10-count ramp (the torque controller's KP is 250 at 1 m/s, `latcontrol_torque.py:34-35`).
 - A one-frame ENGINE_DATA standstill that card misses (two frames in one card batch): the panda zeroes its 0x243 rate
   state on the frame it refuses (`lateral.h:141-148`) while the host keeps its command, so later non-zero 0x243 frames
   are blocked until the command passes near 0; the TI frame 0x249 has no rate check and keeps steering. Not seen: card
@@ -444,11 +519,12 @@ run in `logs/tools/zs-judge-*`, `[I]` inferred).
   came at 4 mph pulling away (42--12 12:13:49, engaged, -115 counts, a 31 s outage). Watch `mazdaTiFault` per hour at a
   crawl.
 - Closed loop is not measured: the hands-off and relaxed-hands authority at walking pace, the yield's feel, the On chime
-  mid-manoeuvre in a parking lot, the model's path at a crawl in lots. None of the December logs has a lateral-only stop
-  with the latch held or a MAIN press at a standstill in D, so the latch through stops and the standstill MAIN press are
-  shown by tests, probes and the panda sim only.
-- The card retention's per-call floor, about 12k instructions on every Mazda frame (moving too), is unchanged; it is the
-  remaining CPU cost (see Measured).
+  in a parking lot, the model's path at a crawl in lots. None of the logs has a lateral-only stop with the latch held
+  under this build's gate, a MAIN press at a standstill in D, or a shift, door or belt with the latch held (every logged
+  exit from D, 18 in the rlogs, had the latch already off), so stops, the standstill MAIN press, F2 and F3 are shown by
+  tests, probes, the panda sim and replays of the real selfdrived with an edited carState only.
+- The card retention's per-call floor, about 9-12k instructions on every Mazda frame (moving too), is unchanged by F1-F3;
+  it is the remaining CPU cost (see Measured).
 - Since the rebase, with the safety fix build's camera cues (inferred from the code and zs's card tests, not driven):
   - a camera fault that starts and ends while lateral-only crawls below 3 m/s: the panda clears its token, Dom's stop
     retention holds the refusal to 3 m/s (or the next stop), and the latch then drops silently if steering was last active
@@ -464,6 +540,22 @@ run in `logs/tools/zs-judge-*`, `[I]` inferred).
 - The rebase's equivalence cannot replay this build's closed loop at stops and pull-aways: the logged wire follows the old
   build's request. Its card therefore resets the latch 0.4 s past 3 m/s after a turned pull-away that build held for the
   wheel (50--13 07:53:46.636, 51--1, 52--5, 52--6): on the car the request goes out from the first motion and is granted.
+
+**Owner decisions (none needed to drive this build; each is a code change and a push).**
+- **The crawl yield's strength**: `STEER_LAT_ONLY_YIELD_DRIVER_TORQUE` 8 -> 12 (`Zv12`: 67 / 53 / 52 % permitted at 0-2 /
+  2-3 / 3-4.5 m/s, 47 s opposing per 1.46 h) if it lets go too eagerly; `Zva` (held only while the hands oppose; exists
+  only as a variant in `zs_cf_eval`); 6 units or a 1.0 s release (`Zv1`) if the push before it lets go is too strong.
+- **A speed-scaled lateral-only ceiling below about 2 m/s**: would bound the push before the yield and the wheel's motion
+  under relaxed hands without changing the yield (the spec rejected a crawl cap on the count of opposed pull-aways, not on
+  their size). Not built.
+- **After P**: (a) an Off cue when D comes back after the latch was dropped in P (AolCues remembers the drop and plays
+  "Steering Assist Off / Cycle MAIN or press SET" at the first D with MAIN on), or (b) keep the latch through P at a
+  standstill like N and R (Dom's AOL rule; wider, it touches every brand's runtime unless gated). Neither built: P's drop is
+  346cc9ab0's behaviour too.
+- **Firmware FW-1/FW-2: not recommended** (below); FW-3 never.
+- **Dropping a follow-up**: F1 (1e2850515) and F3 (a14e926b4) each revert alone (F1: only the receipt conflicts);
+  F2 (acca71fe8) shares lines of `aol.py` with F3, so it goes with F3 or by hand. F1 if the owner prefers the earlier
+  chime in lots to the straight wheel.
 
 **Firmware (owner decision; not needed and not recommended).** Lateral-only at an exact standstill needs the panda:
 FW-1 changes `mazda_stock_aol.h:105` `(controls_allowed || (mazda_aol_token && vehicle_moving))` to
@@ -481,33 +573,35 @@ worktree (`verify.py firmware --run`, `firmware --reproduce`, `compiled --record
 `panda/board/obj/*.bin.signed` and `gitversion.h`, receipt, commit-check); pandad flashes it at the first boot after the
 install when the signature differs (`selfdrive/pandad/pandad.py:25-56`).
 
-**First drive (in this order).**
+**First drive (in this order; the screen off, listen for the prompt sound).**
 1. Empty lot first: creep straight with light hands, then relax your grip (not hands off) for a moment: how strongly
    does it turn the wheel at walking pace? Then turn out of a stop against it: how firm is the push, does it let go
    within a fraction of a second?
-2. A lot drive start: the On chime 1 s after rolling in D with no pedal pressed (after the usual 12-16 s of start-up);
-   does the wheel move by itself right after the chime with the wheel turned?
-3. Red lights and stop signs: steering down to the stop and from the first roll, no chime, no Off cue; a small twitch of
-   the wheel at the stop is possible.
-4. MAIN off/on at a red light, in D, doors shut, belt latched: the On chime as you pull away. (With a door open or the
-   belt unlatched nothing happens and nothing is shown: press it again.)
+2. A lot drive start (F1): the On sound 1 s after rolling in D with the wheel within 45 deg and no pedal pressed (after the
+   usual 12-16 s of start-up), not while the wheel is turned; steering from then on at any angle.
+3. Red lights and stop signs: steering down to the stop and from the first roll, no sound at the stop or the pull-away; a
+   small twitch of the wheel at the stop is possible.
+4. MAIN off/on at a red light, in D, doors shut, belt latched: the On sound as you pull away. (With a door open or the belt
+   unlatched nothing happens and nothing is heard: press it again.)
 5. A turn out of a stop that reaches 10 mph before the wheel is straight: it keeps steering through the unwinding (no
    straight-wheel wait any more); note any push against the unwinding.
-6. On a hill: let it roll back a little in D, and once shift R -> D while still rolling back; note any wheel movement.
-7. A 3-point turn, shifting D -> R right as the car stops, then back to D: steering should return at the first roll in
-   D with no cue. If it does not, the latch dropped silently (a known gap): cycle MAIN.
-8. Logs after the drive: no latch drop at stops (`inv-aol-always/aol_scan.py`, `logs/tools/event_scan.py`);
+6. A 3-point turn (F2): D -> R right as the car stops, back up, D again: steering at the first roll in D and no sound. If
+   it does not steer, note the time and cycle MAIN.
+7. P (unchanged from 346cc9ab0, so expected): shift into P at a stop, then D and drive off: no steering and no sound;
+   cycle MAIN: the On sound and steering. Note how often this happens on ordinary drives (the owner decision on P).
+8. On a hill: let it roll back a little in D, and once shift R -> D while still rolling back; note any wheel movement.
+9. Logs after the drive: no latch drop at stops (`inv-aol-always/aol_scan.py`, `logs/tools/event_scan.py`);
    `pandaStates.safetyTxBlocked` growing by at most one TI+LKAS cycle (2-4 frames) per lateral-only stop (9ecb1b6fd:
-   18-22) and not at all outside stops; no canBusMissing or Controls Mismatch at stops; `mazdaTiFault` per hour at a
-   crawl against December's (about 1 per 20 rlog-minutes); lateral-only time below 4.5 m/s and yields per hour against
+   18-22) and not at all outside stops; no canBusMissing or Controls Mismatch at stops; any shift, door or belt at a stop
+   with the latch held (`logs/tools/zr/fu/exits_scan.py`, rlog) and whether the latch survived; `mazdaTiFault` per hour at
+   a crawl against December's (about 1 per 20 rlog-minutes); lateral-only time below 4.5 m/s and yields per hour against
    `zs_cf_eval.txt` (133 an hour); procLog card at most about 55 %, selfdrived about 50 % (as caa35bfac).
-9. With the safety fix build's cues, on a cold morning with a camera fault: a lateral-only stop during the fault gives
-   "Steering Assist Off / Car Camera Unavailable" at the pull-away, and once the camera is back "Steering Assist Available /
-   Cycle MAIN or press SET"; MAIN cycled at a standstill (in D, doors shut, belt latched) then arms, with the On chime as
-   you pull away. Engaged it is the safety fix build's orange warning, as before.
-10. If the yield feels too eager (steering off whenever the hands guide the wheel) raise
-    `STEER_LAT_ONLY_YIELD_DRIVER_TORQUE` to 12 (`Zv12`: 67 / 53 / 52 % permitted, 47 s opposing); if the push before it
-    lets go is too strong lower it to 6 or lengthen the release (`Zv1`: 1.0 s). Each is a code change and a push.
+10. With the safety fix build's cues, on a cold morning with a camera fault: a lateral-only stop during the fault gives
+    "Steering Assist Off / Car Camera Unavailable" at the pull-away, and once the camera is back "Steering Assist Available /
+    Cycle MAIN or press SET"; MAIN cycled at a standstill (in D, doors shut, belt latched) then arms, with the On sound as
+    you pull away. Engaged it is the safety fix build's orange warning, as before.
+11. If the yield feels too eager (steering off whenever the hands guide the wheel) or its push too strong, see the owner
+    decisions (`Zv12`, `Zv1`).
 
 
 ## The Torque Interceptor dropout warning (2026-12-18)
@@ -869,7 +963,9 @@ leaving the car off for several minutes fits; whether that silence clears a clas
   `td/replays_td.sh` (adapted copy `logs/tools/zr/replays_td_zr.sh`: identical to this build but for selfdrived.py's
   call-site line numbers) and the whole-segment equivalence (`zr/equiv_zr.sh`, every AOL-era rlog: the TI fault segments
   4f--6, 42--12 and 45--15/16 0-difference in card and selfdrived). It does not change where the warning can start: at a
-  lateral-only crawl, where that build steers, a TI fault withdraws lateral at once (steerFaultTemporary).
+  lateral-only crawl, where that build steers, a TI fault withdraws lateral at once (steerFaultTemporary). Its follow-ups
+  F1-F3 (2026-12-19) touch only card's startup arm and standstill retention; the TI fault segments are still 0-difference
+  in card and selfdrived against the rebase (`logs/tools/zr/fu/equiv/compare.txt`).
 
 ## The safety fix build: the car camera's fault, the speed controller under MRCC, the cues (2026-12-17)
 
@@ -1206,7 +1302,9 @@ new alert). On a morning when the car's own windshield camera faults:
   and the takeover replays (`logs/tools/zr/replays_sf_zr.sh`: identical but for that text and a call-site line number);
   the selfdrived equivalence (no S3 or S4 alert differs); `test_zzz_final_safety_judge.py` (193 passed) and
   `test_zzz_final_safety_long.py`. S3 cannot fire from that gate: it never withholds engaged steering, and where it
-  withholds, desired_lateral falls with it.
+  withholds, desired_lateral falls with it. Its follow-up F3 (a14e926b4) holds a refusal produced in the 200 ms after a
+  lateral-only stop's motion while it is at most 50 ms old, so the camera's Off cue at such a pull-away can come up to
+  50 ms later; engaged nothing changes (the retention holds no refusal with the cruise engaged).
 - controlsd's carOutput read costs 5-16k instructions per engaged frame on the PC (two pycapnp field reads), 0.10-0.29 %
   of a real controlsd frame, above the spec's 0.2 % target on 4f--3 and under MRCC; pycapnp's `_get` would halve it
   but is a private API, not used in a control loop here.
@@ -1244,8 +1342,8 @@ holds what applies to the whole build.
 
 **What changes for the driver.**
 - Drive start with MAIN already on: about 1 s after holding 10 mph with light hands, no pedal and the wheel within 45 deg,
-  lateral-only steering starts with a "Steering Assist On" chime (the zero-speed build above: 1 s after rolling in D, at any
-  speed, wheel or hands) (a qlog approximation of the 17 December drives: 15 would
+  lateral-only steering starts with a "Steering Assist On" chime (the zero-speed build above: 1 s after rolling in D with the
+  wheel within 45 deg, at any speed or hands) (a qlog approximation of the 17 December drives: 15 would
   have armed, a median 27 s in; before, lateral came at the first SET, 44-282 s in).
 - Brake, CANCEL or the PCM dropping the cruise while engaged: the normal disengage chime, and steering continues (the
   latch is kept; before, 31 of 40 such disengages silently lost steering). No "TAKE CONTROL IMMEDIATELY / Controls
@@ -1277,7 +1375,7 @@ holds what applies to the whole build.
 
 | What | Where | Value |
 |---|---|---|
-| Startup arm: speed, steady time, wheel, driver torque (zero-speed build: only 1.0 s of motion in D) | `stock_intent.TI_RE_STARTUP_MIN_MPS`, `_DWELL_NS`, `_MAX_STEER_ANGLE_DEG`, `_MAX_DRIVER_TORQUE` | 4.5 m/s, 1.0 s, 45 deg, 15 units |
+| Startup arm: speed, steady time, wheel, driver torque (zero-speed build: 1.0 s of motion in D within 45 deg) | `stock_intent.TI_RE_STARTUP_MIN_MPS`, `_DWELL_NS`, `_MAX_STEER_ANGLE_DEG`, `_MAX_DRIVER_TORQUE` | 4.5 m/s, 1.0 s, 45 deg, 15 units |
 | Startup retries after a refusal | `TI_RE_STARTUP_RETRIES`, `TI_RE_STARTUP_RETRY_GAP_NS` | 3, 2 s apart |
 | First grant after an arm (param 265) | `stock_aol.TI_RE_NATIVE_GRANT_GRACE_NS` | 400 ms (param 0: 200 ms) |
 | Lateral-only pause / resume (zero-speed build: removed; 3.0 m/s stays as card's restriction bound) | `stock_aol.TI_RE_LAT_ONLY_PAUSE_MPS`, `TI_RE_LAT_ONLY_RESUME_MPS` | 2.0 / 3.0 m/s |
@@ -1342,7 +1440,7 @@ the merged packages measured 1.81x). The lift of the low-speed pause needs the c
 
 **First drive.**
 - The On chime about 1 s after reaching 10 mph with light hands and a straight wheel; with a foot on the gas it waits for
-  the lift-off (zero-speed build: 1 s after rolling in D; its own first-drive list above).
+  the lift-off (zero-speed build: 1 s after rolling in D with the wheel within 45 deg; its own first-drive list above).
 - Brake and CANCEL while engaged: the normal disengage chime, steering continues, no Controls Mismatch in onroadEvents
   except with a genuine fault.
 - MAIN off and on while moving: the On chime once lateral is active.
@@ -1367,8 +1465,8 @@ after a parked test of the LAS button.
 
 From the December drives (`logs/tools/inv-synth/spec/SPEC.md`, R3, R5 and R12). Torque Interceptor + radar emulation only
 (`stock_aol.ti_re_qualified`, safety param 265): param 0 and every other car behave as before. **The zero-speed build (the
-section above) replaced the startup arm's speed, wheel and hand limits, the low-speed gate and its MAIN lift, and "MAIN at a
-standstill does not arm"; what follows on those is caa35bfac's behaviour.** The retries, the grace, the known limit and the
+section above) replaced the startup arm's speed and hand limits (its wheel limit is back since F1), the low-speed gate and
+its MAIN lift, and "MAIN at a standstill does not arm"; what follows on those is caa35bfac's behaviour.** The retries, the grace, the known limit and the
 cues' logic still hold.
 
 - **Startup arm** (`starpilot/car/mazda/stock_intent.py`, `_ti_re_startup`). MAIN is already on when openpilot starts on this
