@@ -102,6 +102,7 @@ class World:
   wire: Wire = field(default_factory=lambda: Wire(NOW, False, False))
   axis: tuple = (NOW, False, False)
   log: list = field(default_factory=list)
+  axis_fields: dict = field(default_factory=dict)  # other aolAxisState fields selfdrived publishes (faultReason, ...)
 
   def __post_init__(self):
     self.f = TransportPauseFeedback(self.cp)
@@ -127,6 +128,8 @@ class World:
     a.faultEventMonoTime = at
     a.desiredLateral, a.lateralActive, a.nativeAcknowledged = desired, active, True
     a.mode = 'lateralOnly' if active else 'off'
+    for name, value in self.axis_fields.items():
+      setattr(a, name, value)
     pandas = messaging.new_message('pandaStates', 1, valid=True, logMonoTime=w.stamp - 3 * MS)
     p = pandas.pandaStates[0]
     p.safetyModel, p.safetyParam, p.alternativeExperience = cfg.safetyModel, cfg.safetyParam, 32
@@ -374,6 +377,178 @@ def test_a_race_refusal_with_anything_else_wrong_still_resets(case):
     assert cleared and w.f.failed, case
     logs.append(w.log)
   assert logs[0] == logs[1], case
+
+
+# Leaving the stop inside the race window. What zr's own selfdrived publishes from the step the driver does it
+# (logs/tools/zr/fu/f2_sd: the real SelfdriveD over 52--5's lateral-only stop 12:28:38.661 with the carState edited and
+# the race refusal as the newest wire): N and R the axis 'none', acknowledged, with wrongGear (and reverseGear); a door
+# 'none' with doorOpen; the belt seatbeltNotLatched with 'none' (the order where selfdrived has not seen the race refusal
+# yet) or 'availabilityPause', still acknowledged, while it is the newest wire and 'none' after pandad's next one
+# ('belt_paused'); P 'availabilityPause', unacknowledged, for as long as the car is in P.
+EXITS = {
+  'reverse': (cs_of(0., standstill=True, brake=True, gear='reverse'), (*PCM, EventName.wrongGear, EventName.reverseGear),
+              {}, {}),
+  'neutral': (cs_of(0., standstill=True, brake=True, gear='neutral'), (*PCM, EventName.wrongGear), {}, {}),
+  'door': (cs_of(0., standstill=True, brake=True, door=True), (*PCM, EventName.doorOpen), {}, {}),
+  'belt': (cs_of(0., standstill=True, brake=True, belt=True), (*PCM, EventName.seatbeltNotLatched), {}, {}),
+  'belt_paused': (cs_of(0., standstill=True, brake=True, belt=True), (*PCM, EventName.seatbeltNotLatched),
+                  {'faultReason': 'availabilityPause'}, {}),
+  'park': (cs_of(0., standstill=True, brake=True, gear='park'), (*PCM, EventName.wrongGear),
+           {'faultReason': 'availabilityPause', 'nativeAcknowledged': False},
+           {'faultReason': 'availabilityPause', 'nativeAcknowledged': False}),
+}
+BACK_IN_D = cs_of(0., standstill=True, brake=True)
+
+
+def leave_the_stop(what, after_ms, *, race=True, extra_events=()):
+  """Lateral-only steering into a stop whose race refusal (rq1 ok0, stamped at card's first standstill carState) stays the
+  newest wire for 100 ms (pandad's next wire, rq0 ok0, then every 100 ms); `after_ms` after the stop the driver leaves it
+  with what selfdrived publishes then (EXITS); 1 s later back in D (doors shut, belt latched) and the pull-away.
+  Returns (the world, the steps that would clear the latch, the frames the retention held)."""
+  cs_after, events_after, axis_race, axis_later = EXITS[what]
+  events_after = (*events_after, *extra_events)
+  w = World(ti_re_cp())
+  w.run(WARM)
+  k = after_ms // 10
+  cleared = []
+  with retention_results() as held:
+    cleared += w.run([(1, STOPPED, True, (False, False), ('now', True, False) if race else None, PCM, {})])
+    if k > 1:
+      cleared += w.run([(min(k, 10) - 1, STOPPED, True, (False, False), None, PCM)])
+    w.axis_fields = axis_race if race else axis_later
+    if k < 10:
+      cleared += w.run([(10 - k, cs_after, True, (False, False), None, events_after)])
+    w.axis_fields = axis_later if k < 10 else {}
+    cleared += w.run([(1, cs_after if k < 10 else STOPPED, True, (False, False), ('now', False, False),
+                       events_after if k < 10 else PCM, {})])
+    if k > 10:
+      cleared += w.run([(k - 10, STOPPED, True, (False, False), (False, False), PCM)])
+    w.axis_fields = axis_later
+    cleared += w.run([(100, cs_after, True, (False, False), (False, False), events_after)])
+    w.axis_fields = {}
+    cleared += w.run([(20, BACK_IN_D, True, (False, False), (False, False), PCM),
+                      (5, PULL, True, 'follow', None, PCM),
+                      (30, PULL2, True, 'follow', (True, True), PCM)])
+  return w, cleared, sum(held)
+
+
+@pytest.mark.parametrize('after_ms', (10, 20, 50, 90))
+@pytest.mark.parametrize('what', ('neutral', 'reverse', 'door', 'belt'))
+def test_leaving_the_stop_inside_the_race_window_keeps_the_latch(what, after_ms):
+  """N or R (a 3-point turn), a door or the belt while the stop's race refusal is the newest wire: the latch is kept and
+  the pull-away in D is granted (zs-final-realworld-1/test_zsfrw_shift.py: 15/15 reset at 20-90 ms before)."""
+  w, cleared, held = leave_the_stop(what, after_ms)
+  assert cleared == [] and not w.f.failed, (what, after_ms, cleared[:2])
+  assert held >= 9 and w.f.lateral_only_baseline  # the refusal held while it was the newest wire; granted again
+
+
+@pytest.mark.parametrize('after_ms', (120, 300))
+@pytest.mark.parametrize('what', ('neutral', 'reverse', 'door', 'belt'))
+def test_leaving_the_stop_after_pandads_next_wire_keeps_the_latch_as_before(what, after_ms):
+  w, cleared, _ = leave_the_stop(what, after_ms)
+  assert cleared == [] and not w.f.failed and w.f.lateral_only_baseline
+
+
+@pytest.mark.parametrize('what', ('neutral', 'reverse', 'door', 'belt'))
+def test_leaving_the_stop_without_the_race_keeps_the_latch_as_before(what):
+  w, cleared, held = leave_the_stop(what, 20, race=False)
+  assert cleared == [] and not w.f.failed and held == 0 and w.f.lateral_only_baseline
+
+
+def test_a_three_point_turn_keeps_the_latch():
+  # lateral-only into a stop, D -> R 40 ms later (the race refusal still the newest wire), backing up, stopping in R,
+  # D again and the pull-away: steering is granted at the first motion in D, the latch never reset
+  cs_r, events_r, axis_race, _ = EXITS['reverse']
+  w = World(ti_re_cp())
+  w.run(WARM)
+  backing = cs_of(0.8, gear='reverse')
+  with retention_results() as held:
+    cleared = w.run([(1, STOPPED, True, (False, False), ('now', True, False), PCM, {}),
+                     (3, STOPPED, True, (False, False), None, PCM)])
+    w.axis_fields = axis_race
+    cleared += w.run([(6, cs_r, True, (False, False), None, events_r)])
+    cleared += w.run([(1, cs_r, True, (False, False), ('now', False, False), events_r, {}),
+                      (50, cs_r, True, (False, False), (False, False), events_r),
+                      (200, backing, True, (False, False), (False, False), events_r),
+                      (50, cs_r, True, (False, False), (False, False), events_r),
+                      (30, BACK_IN_D, True, (False, False), (False, False), PCM),
+                      (5, PULL, True, 'follow', None, PCM),
+                      (30, PULL2, True, 'follow', (True, True), PCM)])
+  assert cleared == [] and not w.f.failed and w.f.lateral_only_baseline
+  assert 0 < sum(held) <= 10  # only the race refusal's own lifetime
+
+
+@pytest.mark.parametrize('after_ms', (10, 50, 90))
+def test_the_belt_with_selfdrived_paused_is_kept_by_doms_ordinary_warning_retention(after_ms):
+  """selfdrived pausing for the belt while the race refusal is its newest wire (the other order): this retention holds only
+  the frames before the belt (the axis paused is not 'none'); Dom's _ordinary_warning_intent_current keeps the latch
+  through the rest, as at bdce8bc75 (logs/tools/zr/fu/f2/negctl_f2.txt)."""
+  w, cleared, held = leave_the_stop('belt_paused', after_ms)
+  assert cleared == [] and not w.f.failed and w.f.lateral_only_baseline
+  assert held == after_ms // 10
+
+
+@pytest.mark.parametrize('race', (True, False))
+@pytest.mark.parametrize('after_ms', (20, 300))
+def test_park_still_drops_the_latch(race, after_ms):
+  """P is not held: Dom's AOL ends the latch in P (selfdrived's axis is unacknowledged there), with or without the race,
+  at any timing, as at 346cc9ab0 (logs/tools/zr/fu/f2/realaxis_base.txt)."""
+  w, cleared, held = leave_the_stop('park', after_ms, race=race)
+  assert cleared and w.f.failed
+  assert held <= after_ms // 10  # nothing held once in P
+
+
+@pytest.mark.parametrize('extra', (EventName.canBusMissing, EventName.steerTempUnavailable, EventName.buttonCancel,
+                                   EventName.parkBrake, EventName.commIssue))
+def test_leaving_the_stop_with_anything_else_wrong_still_resets(extra):
+  w, cleared, _ = leave_the_stop('reverse', 20, extra_events=(extra,))
+  assert cleared and w.f.failed, extra
+
+
+def left_at(probe, cs, stamp, now, events=PCM, axis_fields=None):
+  """The retention called directly at a stop the driver has left: the newest wire refuses lateral, stamped `stamp`."""
+  probe.wire = Wire(stamp, True, False)
+  probe.axis = (now, False, False)
+  probe.axis_fields = axis_fields or {}
+  sm, _ = probe.sm(events)
+  return mazda_aol.retain_standstill_refusal(probe.f, sm, probe.cp, cs.as_reader(), sm['aolAxisState'], now,
+                                             current=True, continuity=True, latched=True, producer=PRODUCER)
+
+
+def test_only_the_stops_own_race_refusal_is_held_once_the_driver_left():
+  cp = ti_re_cp()
+  neutral, events = EXITS['neutral'][:2]
+  for offset_ms, held in ((-50, True), (0, True), (50, True), (-60, False), (60, False)):
+    probe = World(cp)
+    probe.run(WARM + [(1, STOPPED, True, (False, False), None, PCM)])
+    stop = probe.t
+    probe.t += 7 * STEP  # after every stamp tried
+    assert left_at(probe, neutral, stop + offset_ms * MS, probe.t, events) is held, offset_ms
+    # in D with the doors shut and the belt latched the stop's window is as before: from 50 ms before it to its motion
+    assert left_at(probe, STOPPED, stop + offset_ms * MS, probe.t) is (offset_ms >= -50), offset_ms
+
+
+@pytest.mark.parametrize('case', ('began_in_neutral', 'began_with_the_door_open', 'began_unbelted', 'unknown_gear',
+                                  'events_in_d', 'pause_in_d'))
+def test_what_leaving_the_stop_does_not_cover(case):
+  """A stop that did not begin in D with the doors shut and the belt latched, a gear other than N or R, and the exit's
+  events or availability pause while the car is in D with everything shut: as before, not held."""
+  probe = World(ti_re_cp())
+  onset = {'began_in_neutral': cs_of(0., standstill=True, brake=True, gear='neutral'),
+           'began_with_the_door_open': cs_of(0., standstill=True, brake=True, door=True),
+           'began_unbelted': cs_of(0., standstill=True, brake=True, belt=True)}.get(case, STOPPED)
+  probe.run(WARM + [(1, onset, True, (False, False), None, PCM)])
+  stop = probe.t
+  probe.t += 2 * STEP
+  cs, events, fields = {
+    'began_in_neutral': (EXITS['neutral'][0], EXITS['neutral'][1], None),
+    'began_with_the_door_open': (EXITS['door'][0], EXITS['door'][1], None),
+    'began_unbelted': (EXITS['belt'][0], EXITS['belt'][1], None),
+    'unknown_gear': (cs_of(0., standstill=True, brake=True, gear='unknown'), (*PCM, EventName.wrongGear), None),
+    'events_in_d': (STOPPED, (*PCM, EventName.wrongGear), None),
+    'pause_in_d': (STOPPED, PCM, {'faultReason': 'availabilityPause'}),
+  }[case]
+  assert left_at(probe, cs, stop, probe.t, events, fields) is False, case
 
 
 def race_retained(*, cs=STOPPED, axis=None, feedback=None, flags=None, events_age_ns=0, axis_source_age_ns=0, **wire):

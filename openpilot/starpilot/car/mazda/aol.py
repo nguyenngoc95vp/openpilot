@@ -263,6 +263,14 @@ def retain_standstill_refusal(feedback, sm, cp, cs, axis, now_ns, *, current, co
   (MAIN on, cruise off, D, door, belt, CAN, faults, events, the same panda, only LAT requested); the first wire produced
   after the motion decides as before.
 
+  The driver can leave the stop inside that window: a shift to N or R (a 3-point turn), a door or the belt. A stop that
+  began in D with the doors shut and the belt latched keeps its own race refusal through them (stamped within
+  STANDSTILL_REFUSAL_LEAD_NS of the stop's first standstill carState and before its motion), with the events they bring
+  in selfdrived (wrongGear, reverseGear, doorOpen, seatbeltNotLatched). That is one wire: pandad's next one requests
+  nothing (the gate withholds at a standstill, outside D, with a door or the belt). When selfdrived pauses for the belt
+  instead (its availability pause while that refusal is the newest wire) Dom's ordinary-warning retention keeps the latch,
+  as before. P is not held: Dom's AOL ends the latch in P whatever happens here (its axis is unacknowledged there).
+
   card calls this on every frame and meets each wire about ten times (pandad writes at 10 Hz). At a stop nearly every wire
   is not a lateral-only refusal (the request withdrawn; at an engaged stop granted, or LONG) and can never be held: such a
   wire is decoded once and its stamp ends the calls that meet it again, before the CarParams, carState, axis and panda
@@ -279,6 +287,9 @@ def retain_standstill_refusal(feedback, sm, cp, cs, axis, now_ns, *, current, co
           if now_ns - stop[1] <= STANDSTILL_REFUSAL_AFTER_MOTION_NS)
       feedback.mazda_standstill_ns = standstill_ns = now_ns
       feedback.mazda_moved_ns = moved_ns = 0
+      # whether the driver can still leave this stop with its race refusal held (in D, doors shut, belt latched)
+      feedback.mazda_stop_clear = bool(cs.gearShifter == structs.CarState.GearShifter.drive and not cs.doorOpen and
+                                       not cs.seatbeltUnlatched)
   elif standstill_ns and not moved_ns:
     feedback.mazda_moved_ns = moved_ns = now_ns
   if not standstill and not (moved_ns and now_ns - moved_ns <= STANDSTILL_REFUSAL_AFTER_MOTION_NS):
@@ -306,9 +317,14 @@ def retain_standstill_refusal(feedback, sm, cp, cs, axis, now_ns, *, current, co
   from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS
   from openpilot.starpilot.aol.transport_pause import _configured_transport_native
 
+  gears, names = car.CarState.GearShifter, log.OnroadEvent.EventName
+  # the driver left the stop (N or R, a door, the belt): only that stop's own race refusal, checked with its stamp below
+  left = bool(cs.gearShifter != gears.drive or cs.doorOpen or cs.seatbeltUnlatched)
+  if left and not (cs.gearShifter in (gears.drive, gears.neutral, gears.reverse) and
+                   getattr(feedback, 'mazda_stop_clear', False)):
+    return False
   if (not cs.canValid or cs.canTimeout or cs.steerFaultTemporary or cs.steerFaultPermanent or cs.accFaulted or
-      not cs.cruiseState.available or cs.cruiseState.enabled or cs.gearShifter != car.CarState.GearShifter.drive or
-      cs.doorOpen or cs.seatbeltUnlatched or
+      not cs.cruiseState.available or cs.cruiseState.enabled or
       not feedback.session or str(axis.sessionId) != feedback.session or not producer or
       str(axis.intentProducerSessionId) != producer or feedback.signature is None or
       (str(axis.intentProducerSessionId), int(axis.intentIntegrityEpoch)) != feedback.signature[14:16] or
@@ -316,12 +332,14 @@ def retain_standstill_refusal(feedback, sm, cp, cs, axis, now_ns, *, current, co
       axis.desiredLongitudinal or axis.longitudinalActive or
       not 0 < axis.sourceCarStateMonoTime <= now_ns or now_ns - axis.sourceCarStateMonoTime > AXIS_MAX_AGE_NS):
     return False
+  # what leaving the stop brings: wrongGear (N, R), reverseGear (R), doorOpen, seatbeltNotLatched; nothing else
+  soft = (names.wrongGear, names.doorOpen, names.seatbeltNotLatched) if left else ()
+  user = (names.pcmDisable, names.pedalPressed, names.reverseGear) if left else (names.pcmDisable, names.pedalPressed)
   event_ns = int(sm.logMonoTime['onroadEvents'])
   if (not sm.seen['onroadEvents'] or not sm.valid['onroadEvents'] or not sm.alive['onroadEvents'] or
       not 0 < event_ns <= now_ns or now_ns - event_ns > 1_500_000_000 or
-      any(event.immediateDisable or event.softDisable or event.userDisable and
-          event.name not in (log.OnroadEvent.EventName.pcmDisable, log.OnroadEvent.EventName.pedalPressed)
-          for event in sm['onroadEvents'])):
+      any(event.immediateDisable or event.softDisable and event.name not in soft or event.userDisable and
+          event.name not in user for event in sm['onroadEvents'])):
     return False
   # the same wire, validated: session, age, pandaStates; rx, heartbeat and blocking faults still exclude it, only the
   # lateral refusal is allowed
@@ -330,6 +348,8 @@ def retain_standstill_refusal(feedback, sm, cp, cs, axis, now_ns, *, current, co
       (native.pandaSerial, tuple(slot.hardwareSerial for slot in native.pandaInventory)) != feedback.healthy_inventory):
     return False
   stamp = int(native.observedMonoTime)
+  if left:  # produced around this stop's first standstill carState, before selfdrived's withdrawal reached pandad
+    return bool(abs(stamp - standstill_ns) <= STANDSTILL_REFUSAL_LEAD_NS and (not moved_ns or stamp < moved_ns))
   return bool(stamp >= standstill_ns - STANDSTILL_REFUSAL_LEAD_NS and (not moved_ns or stamp < moved_ns) or
               any(start - STANDSTILL_REFUSAL_LEAD_NS <= stamp < moved and now_ns - moved <= STANDSTILL_REFUSAL_AFTER_MOTION_NS
                   for start, moved in getattr(feedback, 'mazda_ended_stops', ())))
