@@ -1,3 +1,4 @@
+import math
 from dataclasses import replace
 
 import pytest
@@ -5,7 +6,7 @@ from opendbc.car import gen_empty_fingerprint, structs
 from opendbc.car.mazda.interface import CarInterface
 from opendbc.car.mazda.values import CAR
 from openpilot.starpilot.aol.intent import AolSettings
-from openpilot.starpilot.car.mazda.stock_intent import MazdaStockCardIntent
+from openpilot.starpilot.car.mazda.stock_intent import TI_RE_STARTUP_MAX_STEER_ANGLE_DEG, MazdaStockCardIntent
 
 
 @pytest.mark.parametrize('identity', (CAR.MAZDA_CX5_2022, CAR.MAZDA_CX9_2021))
@@ -213,12 +214,38 @@ def test_ti_re_waits_for_the_pedal_to_be_released(pedal):
 
 
 @pytest.mark.parametrize('angle', (300., -300., 46.))
-def test_ti_re_arms_in_a_turn(angle):
-  # parking lots: route 43 would arm at 350 deg, 44 at 545 (logs/tools/zs/zs_startup_scan.txt); lateral-only then
-  # steers from the first motion and yields to the driver's hands at crawl speed
+def test_ti_re_first_arm_waits_for_the_wheel_within_45_deg(angle):
+  # parking lots: without the wheel condition route 43 armed at 350 deg, 44 at 545 (logs/tools/zs/zs_startup_scan.txt),
+  # mid-manoeuvre; the first chime of a drive now comes after 1 s of motion in D with the wheel within 45 deg
+  assert TI_RE_STARTUP_MAX_STEER_ANGLE_DEG == 45.
   card = Card()
-  card.run(driving(1.5, steeringAngleDeg=angle, steeringTorque=30.), 1.0)
-  assert card.step(driving(1.5, steeringAngleDeg=angle, steeringTorque=30.)) and len(card.arms) == 1
+  assert not card.run(driving(1.5, steeringAngleDeg=angle, steeringTorque=30.), 5.0)
+  assert card.arms == [] and card.intent.startup_main_pending
+  straight = driving(1.5, steeringAngleDeg=math.copysign(45., angle), steeringTorque=30.)  # the limit itself counts
+  card.run(straight, 1.0)
+  assert not card.intent.allowed_latch and card.arms == []  # the dwell starts with the wheel within 45 deg
+  assert card.step(straight) and len(card.arms) == 1  # the hands still do not matter
+
+
+def test_ti_re_wheel_through_centre_restarts_the_dwell():
+  # a lot manoeuvre: the wheel passes through centre between two turns; 0.9 s straight is not a straight stretch
+  card = Card()
+  card.run(driving(1.5, steeringAngleDeg=350.), 2.0)
+  card.run(driving(1.5, steeringAngleDeg=10.), 0.9)
+  card.run(driving(1.5, steeringAngleDeg=-300.), 2.0)
+  assert not card.intent.allowed_latch and card.arms == []
+  card.run(driving(1.5, steeringAngleDeg=-20.), 1.0)
+  assert card.step(driving(1.5, steeringAngleDeg=-20.)) and len(card.arms) == 1
+
+
+def test_ti_re_a_main_press_arms_at_any_wheel_angle():
+  # the wheel condition is the startup arm's only: the driver's own MAIN press arms in a turn as before
+  card = Card()
+  off = driving(1.5, steeringAngleDeg=350.)
+  off.cruiseState.available = False
+  card.run(off, 0.5)
+  assert card.step(driving(1.5, steeringAngleDeg=350.))
+  assert card.intent.physical_arm_ns and card.arms == []
 
 
 @pytest.mark.parametrize('gear', ('reverse', 'park', 'neutral'))
