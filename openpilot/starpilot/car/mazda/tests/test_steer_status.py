@@ -310,6 +310,18 @@ def test_a_camera_drop_of_lateral_only_renames_the_off_cue():
   assert d.texts(start) == [('Steering Assist Available', REARM_HINT)]
 
 
+def test_one_rearm_hint_for_aolcues_off_cue_and_these_cues():
+  # MAIN arms at a standstill too since the zero-speed build (in D, doors shut, belt latched: LateralOnlyGate's arm
+  # window), so the hint no longer says "while moving"; AolCues' Off cue shows the same REARM_HINT as the Off (E3) and
+  # Available (E4) cues here
+  assert REARM_HINT == 'Cycle MAIN or press SET'
+  d = Drive()
+  d.step(enabled=True, armed=True, active=True, seconds=1)  # armed by an engagement, then lateral-only
+  d.step(armed=True, active=True, seconds=2)
+  d.step(armed=False, seconds=3)                            # the latch falls, unexplained: AolCues' own Off cue
+  assert d.texts() == [('Steering Assist Off', REARM_HINT)]
+
+
 def test_a_brake_after_an_engagement_that_lost_the_latch_says_steering_assist_off():
   # 50--1/2: SET at 07:41:43.749 in the fault, the latch dropped at .818; the camera back at 07:41:57.7 and steering at
   # .820; the brake at 07:42:23.909: lateral-only does not continue

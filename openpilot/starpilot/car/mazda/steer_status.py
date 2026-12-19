@@ -81,7 +81,7 @@ TI_ON_ALERT = 'mazdaTiResumed/notification'
 CUE_ALERTS = (ON_ALERT, OFF_ALERT, AVAILABLE_ALERT, TI_ON_ALERT)
 
 CAMERA_TEXT = "Car Camera Unavailable"
-REARM_HINT = "Cycle MAIN while moving, or press SET"  # AolCues' Off cue's text2
+REARM_HINT = "Cycle MAIN or press SET"  # AolCues' Off cue's text2 too: MAIN arms at a standstill in D (LateralOnlyGate)
 LATCH_DOWN_TEXT = "Brake or CANCEL Ends Steering"     # the Resumed cue's text2 while the always-on latch is down
 TI_TEXT = ("Steering Reduced", "Torque Interceptor Fault: Keep Hands On")
 

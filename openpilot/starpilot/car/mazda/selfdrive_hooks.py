@@ -22,7 +22,7 @@ from openpilot.selfdrive.selfdrived.events import ET, Alert, AlertSize, AlertSta
 from openpilot.starpilot.aol.intent import ButtonType
 from openpilot.starpilot.aol.runtime import INTENT_MAX_AGE_NS
 from openpilot.starpilot.car.mazda.hybrid_buttons import HornBookmarks, mazda_hybrid_buttons_active, planner_experimental
-from openpilot.starpilot.car.mazda.steer_status import SteeringStatus
+from openpilot.starpilot.car.mazda.steer_status import REARM_HINT, SteeringStatus
 
 EventName = log.OnroadEvent.EventName
 # looked up once: the gate, the cues and the shutdown tail read them on every selfdrived frame
@@ -300,7 +300,7 @@ class AolCues:
     elif not busy:
       self.due, self.cue_live = None, True
       return [*alerts, _cue(AOL_ON_ALERT, "Steering Assist On", "", AOL_ON_SECONDS) if kind == AOL_ON_ALERT else
-              _cue(AOL_OFF_ALERT, "Steering Assist Off", "Cycle MAIN or press SET", AOL_OFF_SECONDS)]
+              _cue(AOL_OFF_ALERT, "Steering Assist Off", REARM_HINT, AOL_OFF_SECONDS)]
     return alerts
 
 
