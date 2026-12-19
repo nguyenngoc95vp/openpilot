@@ -579,16 +579,22 @@ def left_at(probe, cs, stamp, now, events=PCM, axis_fields=None):
 
 
 def test_only_the_stops_own_race_refusal_is_held_once_the_driver_left():
+  # The stop comes after a short creep, 150 ms after pandad's last wire, so no stamp tried is a wire card has met: such a
+  # wire ends the call before its stamp is looked at (with the stop on pandad's grid the -60 ms stamp was the last WARM
+  # wire's, and the lower bound went untested).
   cp = ti_re_cp()
   neutral, events = EXITS['neutral'][:2]
-  for offset_ms, held in ((-50, True), (0, True), (50, True), (-60, False), (60, False)):
+  for offset_ms, held in ((-50, True), (-40, True), (0, True), (50, True), (-51, False), (-60, False), (-70, False),
+                          (51, False), (60, False)):
     probe = World(cp)
-    probe.run(WARM + [(1, STOPPED, True, (False, False), None, PCM)])
+    probe.run(WARM + [(9, cs_of(1.0), True, 'follow', None, PCM), (1, STOPPED, True, (False, False), None, PCM)])
     stop = probe.t
     probe.t += 7 * STEP  # after every stamp tried
-    assert left_at(probe, neutral, stop + offset_ms * MS, probe.t, events) is held, offset_ms
+    stamp = stop + offset_ms * MS
+    assert stamp != getattr(probe.f, 'mazda_other_wire_ns', None), offset_ms
+    assert left_at(probe, neutral, stamp, probe.t, events) is held, offset_ms
     # in D with the doors shut and the belt latched the stop's window is as before: from 50 ms before it to its motion
-    assert left_at(probe, STOPPED, stop + offset_ms * MS, probe.t) is (offset_ms >= -50), offset_ms
+    assert left_at(probe, STOPPED, stamp, probe.t) is (offset_ms >= -50), offset_ms
 
 
 @pytest.mark.parametrize('case', ('began_in_neutral', 'began_with_the_door_open', 'began_unbelted', 'unknown_gear',
