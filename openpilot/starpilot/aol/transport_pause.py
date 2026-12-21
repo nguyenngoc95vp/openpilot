@@ -325,8 +325,11 @@ class TransportPauseFeedback:
     native = independent_lateral_health(sm, cp, cs, self.session, now_ns)
     # Brake health may precede axis status.
     # Keep LAT intent only; physical pedal owns LONG.
+    # Mazda TI + radar emulation: a cruise drop or a CANCEL explains the LONG withdrawal whatever the gas does (its panda
+    # never exits on the gas); a brake with the gas while the cruise still shows on keeps the gas conjunct
+    mazda_cruise_drop = bool(mazda_withdrawal and (not cs.cruiseState.enabled or physical_cancel(cs, cp)))
     brake_health = bool(((ford_withdrawal or classic_brake) and cs.brakePressed or volkswagen_withdrawal or mazda_withdrawal) and
-      (not cs.gasPressed or volkswagen_withdrawal) and
+      (not cs.gasPressed or volkswagen_withdrawal or mazda_cruise_drop) and
       native is not None and native.sourcePandaStatesMonoTime > 0 and
       native.sourcePandaStatesMonoTime < int(sm.logMonoTime['pandaStates']) and
       all(not slot.controlsAllowed for slot, config in zip(sm['pandaStates'], cp.safetyConfigs, strict=True)

@@ -203,6 +203,28 @@ def test_variant_b_needs_carstate_to_show_the_withdrawal():
                           NOW + STEP, latched=True, intent_producer_session=PRODUCER)
 
 
+@pytest.mark.parametrize('cs_kwargs, events', [
+  ({'gasPressed': True, 'cruise_enabled': False}, (EventName.pcmDisable,)),       # 5a--5: openpilot's own CANCEL
+  ({'gasPressed': True, 'cruise_enabled': False}, ()),
+  ({'gasPressed': True, 'cancel': True}, (EventName.buttonCancel,)),             # the driver's CANCEL, gas held
+  ({'gasPressed': True, 'cancel': True, 'cruise_enabled': False}, (EventName.buttonCancel, EventName.pcmDisable)),
+  ({'gasPressed': True, 'brakePressed': True, 'cruise_enabled': False}, (EventName.pedalPressed, EventName.pcmDisable)),
+])
+def test_variant_b_a_cruise_drop_with_the_gas_held_keeps_the_latch(cs_kwargs, events):
+  # 5a--5 12-20 10:08:32.644 at 66.9 mph: a distance+ long press with the gas held (10:08:30.45-43.55) switched to MRCC;
+  # card's MrccSwitch sent CANCEL at 32.51, the cruise dropped at 32.59, and the `not gasPressed` conjunct of brake_health
+  # reset the latch: 14.2 s without steering until SET-. This panda never exits on the gas (safety.h; declarations.h:342)
+  # and its lateral permission has no pedal term (mazda_stock_aol.h:105), so a cruise drop or a CANCEL explains it
+  cp = mazda_cp()
+  feedback, intent = engaged(cp), armed_intent(cp)
+  cs = car_state(**cs_kwargs)
+  sm = frame(cp, NOW + STEP, 2, events=events, **withdrawal_kwargs('B'))
+  assert not feedback.observe(sm, cp, cs, NOW + STEP, latched=True, intent_producer_session=PRODUCER)
+  assert not feedback.failed
+  intent.update(cs.as_reader(), fault_active=None, now_ns=NOW + STEP, standard_enabled=True)
+  assert intent.allowed_latch
+
+
 def test_withdrawal_then_lateral_only_continues_on_later_wires():
   # The following steps: selfdrived drops LONG, pandad stops asking for it; LAT stays granted by the panda's token.
   cp = mazda_cp()
@@ -335,3 +357,15 @@ def test_unarmed_card_keeps_no_intent():
                                                          latched=False, producer=PRODUCER) is None
   assert feedback._native_long_withdrawal_lateral_current(sm, cp, car_state(), sm['aolAxisState'], NOW + STEP,
                                                          latched=True, producer='other-card') is None
+
+
+@pytest.mark.parametrize('fault', sorted(GENUINE))
+def test_genuine_faults_still_reset_with_the_gas_held_after_a_cruise_drop(fault):
+  cp = mazda_cp()
+  feedback = engaged(cp)
+  cs_kwargs, frame_kwargs = GENUINE[fault]
+  cs = car_state(gasPressed=True, cruise_enabled=False, **cs_kwargs)
+  kwargs = {**withdrawal_kwargs('B'), **frame_kwargs}
+  kwargs['events'] = (EventName.pcmDisable, *kwargs.get('events', ()))
+  sm = frame(cp, NOW + STEP, 2, **kwargs)
+  assert feedback.observe(sm, cp, cs, NOW + STEP, latched=True, intent_producer_session=PRODUCER)
