@@ -45,8 +45,12 @@ ti_warning (after warning, before AolCues): the Torque Interceptor stops steerin
   Never with a soft or immediate disable event. The episode ends when the fault has been clear STEER_ON_AFTER_NS,
   steering or not: the warning is held until then (route 00000099 tripped again 0.14-0.58 s after four of its returns),
   then one "Steering Resumed" if steering (LATCH_DOWN_TEXT while the always-on latch is down). One sound per episode: a
-  TI that stays off does not nag. Where LKAS_BLOCK is set (low speed) steerFaultTemporary withdraws lateral and its own
-  alerts speak. Warn only: no event, no state.
+  TI that stays off does not nag. Where LKAS_BLOCK is set (below about 25 mph) the fault's steerFaultTemporary
+  withdraws lateral at once: steering active within STEER_LOSS_RECENT_NS and withdrawn that way (engaged or the latch
+  armed) starts the episode at once as "Steering Unavailable" / "Torque Interceptor Fault: Take the Wheel", with the
+  same sound and dash warning, then silent at Priority.MID while withdrawn (over steerTempUnavailableSilent's prompt);
+  inside an episode the band only changes the text. A soft or immediate disable speaks instead (engaged: 42--12).
+  Warn only: no event, no state.
 """
 from copy import copy
 
@@ -84,6 +88,7 @@ CAMERA_TEXT = "Car Camera Unavailable"
 REARM_HINT = "Cycle MAIN or press SET"  # AolCues' Off cue's text2 too: MAIN arms at a standstill in D (LateralOnlyGate)
 LATCH_DOWN_TEXT = "Brake or CANCEL Ends Steering"     # the Resumed cue's text2 while the always-on latch is down
 TI_TEXT = ("Steering Reduced", "Torque Interceptor Fault: Keep Hands On")
+TI_WITHDRAWN_TEXT = ("Steering Unavailable", "Torque Interceptor Fault: Take the Wheel")  # in the LKAS_BLOCK band
 
 
 def _warning(camera: bool, sound: bool) -> Alert:
@@ -94,9 +99,12 @@ def _warning(camera: bool, sound: bool) -> Alert:
   return alert
 
 
-def _ti_warning(sound: bool) -> Alert:
-  # after the sound LOWER: every LOW-or-higher alert ("Turn Exceeds Steering Limit", driver monitoring) shows over it
-  alert = Alert(*TI_TEXT, AlertStatus.userPrompt, AlertSize.mid, Priority.MID if sound else Priority.LOWER,
+def _ti_warning(sound: bool, withdrawn: bool = False) -> Alert:
+  # after the sound LOWER: every LOW-or-higher alert ("Turn Exceeds Steering Limit", driver monitoring) shows over it.
+  # Withdrawn (no steering at all) it stays MID, silent after the sound: the LOW "Steering Assist Temporarily
+  # Unavailable" and its prompt stay under it
+  alert = Alert(*(TI_WITHDRAWN_TEXT if withdrawn else TI_TEXT), AlertStatus.userPrompt, AlertSize.mid,
+                Priority.MID if sound or withdrawn else Priority.LOWER,
                 VisualAlert.steerRequired if sound else VisualAlert.none,
                 AudibleAlert.warningSoft if sound else AudibleAlert.none, .2)
   alert.alert_type, alert.event_type = TI_WARNING_ALERT, TI_WARNING_EVENT
@@ -190,19 +198,33 @@ class SteeringStatus:
       clear_event_types.add(WARNING_EVENT)
     return alerts
 
-  def ti_warning(self, alerts, clear_event_types, CS, lateral_active, events, now_ns):
+  def ti_warning(self, alerts, clear_event_types, CS, lateral_active, events, now_ns, wanted=False):
     """After warning, before AolCues: add this frame's Torque Interceptor warning, if any. `CS` is the carState
-    selfdrived is processing (carFaultedNonCritical: the TI's fault), `lateral_active` selfdrived's axis decision.
-    MazdaSelfdrive.aol_cues skips the call on the frames this first branch returns from with nothing open."""
+    selfdrived is processing (carFaultedNonCritical: the TI's fault), `lateral_active` selfdrived's axis decision,
+    `wanted` steering wanted (engaged, or the always-on latch armed). MazdaSelfdrive.aol_cues skips the call on the frames
+    this first branch returns from with nothing open.
+
+    Withdrawn: in the LKAS_BLOCK band (below about 25 mph) the TI's fault sets steerFaultTemporary, which withdraws
+    lateral in the same carState (runtime.decide_axes), so the debounced "Steering Reduced" never came; the driver got
+    only steerTempUnavailableSilent's prompt, the same sound as "Steering Resumed" (5f--4 12-20 14:46:08.00 at 27.8
+    mph, lateral-only). When steering active within STEER_LOSS_RECENT_NS is withdrawn that way, the episode starts at
+    once with "Steering Unavailable" / "Torque Interceptor Fault: Take the Wheel": warningSoft and the steer-required
+    dash warning for STEER_WARNING_SOUND_NS, then silent at Priority.MID while withdrawn, over the LOW prompt. Inside an
+    open episode (a band crossing, a re-trip) only the text changes. The driver's own override (DRIVER_OVER) is no TI
+    fault (carstate.ti_fault) and never warns."""
+    withdrawn = bool(not lateral_active and wanted and CS.carFaultedNonCritical and CS.steerFaultTemporary)
     if not self.ti_episode_ns:
-      if not lateral_active or not CS.carFaultedNonCritical:
+      if withdrawn and self.lat_ns and now_ns - self.lat_ns <= STEER_LOSS_RECENT_NS and not _disable_event(events):
+        self.ti_episode_ns, self.ti_since_ns = now_ns, 0  # at once: steering that was on is gone
+      elif not lateral_active or not CS.carFaultedNonCritical:
         # steering with the TI running, or not steering (then the carState is not read)
         self.ti_since_ns = 0
         return alerts
-      self.ti_since_ns = self.ti_since_ns or now_ns
-      if now_ns - self.ti_since_ns < STEER_UNAVAILABLE_NS or _disable_event(events):
-        return alerts
-      self.ti_episode_ns, self.ti_since_ns = now_ns, 0
+      else:
+        self.ti_since_ns = self.ti_since_ns or now_ns
+        if now_ns - self.ti_since_ns < STEER_UNAVAILABLE_NS or _disable_event(events):
+          return alerts
+        self.ti_episode_ns, self.ti_since_ns = now_ns, 0
     else:
       if CS.carFaultedNonCritical:
         self.ti_clear_ns = 0
@@ -212,13 +234,13 @@ class SteeringStatus:
         self.ti_episode_ns = self.ti_clear_ns = 0
         if lateral_active:
           self.due = (TI_ON_ALERT, "Steering Resumed", "", ON_SECONDS, now_ns)  # text2 by the latch when shown (cues)
-      if not (self.ti_episode_ns and lateral_active) or _disable_event(events):
+      if not (self.ti_episode_ns and (lateral_active or withdrawn)) or _disable_event(events):
         if self.ti_live:
           self.ti_live = False
           clear_event_types.add(TI_WARNING_EVENT)
         return alerts
     self.ti_live = True
-    return [*alerts, _ti_warning(now_ns - self.ti_episode_ns < STEER_WARNING_SOUND_NS)]
+    return [*alerts, _ti_warning(now_ns - self.ti_episode_ns < STEER_WARNING_SOUND_NS, withdrawn)]
 
   def cues(self, alerts, before, clear_event_types, kw, aol_enabled, aol_cue):
     """After AolCues: `alerts` is its result, `before` what it was given, `kw` AolCues' keyword arguments, `aol_cue` it

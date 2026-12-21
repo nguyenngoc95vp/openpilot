@@ -26,6 +26,7 @@ TI_RE_FLAGS = int(MazdaSafetyFlags.GEN1 | MazdaSafetyFlags.TORQUE_INTERCEPTOR | 
                   MazdaSafetyFlags.HYBRID_LONG)
 CAMERA_WARNING = ('Steering Unavailable', 'Car Camera: Take the Wheel')
 TI_WARNING = ('Steering Reduced', 'Torque Interceptor Fault: Keep Hands On')
+TI_WITHDRAWN = ('Steering Unavailable', 'Torque Interceptor Fault: Take the Wheel')
 TI_TYPE, TI_RESUMED_TYPE, S3_RESUMED_TYPE = 'mazdaTiDropout/warning', 'mazdaTiResumed/notification', 'mazdaSteerOn/notification'
 REPO = Path(__file__).resolve().parents[5]
 
@@ -89,13 +90,16 @@ class Drive:
     self.inhibit = False  # the lateral-only gate's decision on the last step (selfdrived's lateral_inhibit term)
 
   def step(self, *, enabled=False, active=False, armed=True, desired=None, main=True, gear='drive', can_valid=True,
-           events=(), alerts=(), buttons=(), seconds=0.01, aol_enabled=True, ti=False, v=20., standstill=False):
+           events=(), alerts=(), buttons=(), seconds=0.01, aol_enabled=True, ti=False, v=20., standstill=False,
+           sft=False, clear_warnings=False):
     for _ in range(max(1, round(seconds * 100))):
       self.frame += 1
       self.now += 10_000_000
-      clear = set()
+      # selfdrived clears the WARNING type when its state machine has none current (lateral-only without its armed-AOL
+      # steerTempUnavailableSilent: selfdrived.update_alerts)
+      clear = {'warning'} if clear_warnings else set()
       cs = structs.CarState(canValid=can_valid, canTimeout=not can_valid, gearShifter=gear, vEgo=v, standstill=standstill,
-                            carFaultedNonCritical=ti)
+                            carFaultedNonCritical=ti, steerFaultTemporary=sft)
       cs.cruiseState.available = main
       cs.buttonEvents = [structs.CarState.ButtonEvent(type=b, pressed=True) for b in buttons]
       cs = cs.as_reader()
@@ -574,6 +578,99 @@ def test_ti_dropout_while_engaged_warns_once_then_says_steering_resumed():
   steer(d, 2)
   d.step(enabled=True, active=False, armed=True, ti=True, seconds=5)
   assert d.texts() == [('Steering Unavailable', 'Take the Wheel')]
+
+
+# ---- the TI's fault in the LKAS_BLOCK band (below about 25 mph) withdraws steering at once: the strong warning -----------
+# 5f--4 12-20 14:46:08.00, lateral-only at 27.8 mph: the TI tripped (0x33 TK_WLOAD) with LKAS_BLOCK set, so the same
+# carState carried steerFaultTemporary and selfdrived withdrew lateral; today the driver got only the LOW
+# steerTempUnavailableSilent and its prompt (the same sound as "Steering Resumed"). selfdrived adds that alert for an
+# armed latch (selfdrived.py, the armed-AOL block), so it is in every withdrawn step below.
+TEMP = Alert('Steering Assist Temporarily Unavailable', '', AlertStatus.userPrompt, AlertSize.small, Priority.LOW,
+             VisualAlert.steerRequired, AudibleAlert.prompt, 1.8)
+TEMP.alert_type, TEMP.event_type = 'steerTempUnavailableSilent/warning', 'warning'
+
+
+def withdrawn(d, seconds, **kw):
+  """The TI's fault with LKAS_BLOCK: steerFaultTemporary, lateral withdrawn, steerTempUnavailableSilent up."""
+  return d.step(active=False, ti=True, sft=True, alerts=[TEMP], seconds=seconds, **kw)
+
+
+def test_a_ti_fault_that_takes_steering_away_in_the_band_warns_at_once_then_stays_silent():
+  d = Drive()
+  lateral_only(d)                                                     # lateral-only steering (armed by an engagement)
+  start = len(d.log)
+  withdrawn(d, 31)                                                    # the trip: 31 s, as both 5f trips
+  end = len(d.log)
+  steer(d, 3, enabled=False, clear_warnings=True)                     # the TI back in RUN
+  first_step = d.log[start]
+  assert (first_step[1:3], first_step[3], first_step[5], first_step[6]) == (TI_WITHDRAWN, AudibleAlert.warningSoft,
+                                                                            VisualAlert.steerRequired, Priority.MID)
+  for e in d.log[start:start + 200]:                                  # 2.00 s of the sound and the dash warning
+    assert (e[1:3], e[3], e[5], e[6]) == (TI_WITHDRAWN, AudibleAlert.warningSoft, VisualAlert.steerRequired, Priority.MID)
+  for e in d.log[start + 200:end]:                                    # then silent at MID: the prompt stays under it
+    assert (e[1:3], e[3], e[5], e[6], e[7]) == (TI_WITHDRAWN, AudibleAlert.none, VisualAlert.none, Priority.MID, TI_TYPE)
+  assert d.sounds(AudibleAlert.warningSoft) == 1 and d.sounds(AudibleAlert.prompt, since=start) == 1   # Resumed only
+  assert d.texts(start)[-1] == ('Steering Resumed', '')
+  assert all(e[7] != TEMP.alert_type for e in d.log[start:end])
+
+
+def test_engaged_the_same_and_a_soft_disable_speaks_instead():
+  d = Drive()
+  steer(d, 3)
+  start = len(d.log)
+  withdrawn(d, 5, enabled=True)
+  assert d.texts(start)[0] == TI_WITHDRAWN and d.sounds(AudibleAlert.warningSoft, since=start) == 1
+  # 42--12 12:13:49.265 (engaged at 4 mph): steerTempUnavailable's soft disable speaks, the warning stays out
+  d = Drive()
+  steer(d, 3)
+  start = len(d.log)
+  d.step(enabled=True, active=False, ti=True, sft=True, events=[EventName.steerTempUnavailable], alerts=[SOFT], seconds=5)
+  assert d.texts(start) == [('TAKE CONTROL IMMEDIATELY', '')]
+
+
+def test_a_band_crossing_or_a_retrip_inside_an_episode_does_not_nag():
+  # 5f--3/4 trip 1: the fault at 35 mph (Steering Reduced, its sound), then braking into the band at 14:45:56.12 inside the
+  # same episode: the text changes, no second sound
+  d = Drive()
+  lateral_only(d)
+  start = len(d.log)
+  steer(d, 5, ti=True, enabled=False)                                 # Steering Reduced, warningSoft at +0.5 s
+  withdrawn(d, 5)
+  assert d.texts(start) == [TI_WARNING, TI_WITHDRAWN] and d.sounds(AudibleAlert.warningSoft) == 1
+  steer(d, 0.5, enabled=False, clear_warnings=True)                   # back for 0.5 s: the episode holds
+  withdrawn(d, 5)                                                     # a re-trip inside it
+  assert d.sounds(AudibleAlert.warningSoft) == 1
+  steer(d, 2, enabled=False, clear_warnings=True)                     # back for 1 s: the episode ends, Steering Resumed
+  start = len(d.log)
+  withdrawn(d, 3)                                                     # a new trip: a new episode, a new sound
+  assert d.sounds(AudibleAlert.warningSoft, since=start) == 1 and d.texts(start)[0] == TI_WITHDRAWN
+
+
+def test_no_strong_warning_for_the_drivers_override_or_without_recent_steering():
+  # DRIVER_OVER: steerFaultTemporary with no TI fault (carstate.ti_fault); the latch is kept (aol.ti_steer_pause)
+  d = Drive()
+  lateral_only(d)
+  start = len(d.log)
+  d.step(active=False, ti=False, sft=True, seconds=3)
+  assert d.texts(start) == []
+  # the latch down and not engaged: nothing is wanted
+  d = Drive()
+  lateral_only(d)
+  withdrawn(d, 3, armed=False)
+  assert TI_WITHDRAWN not in d.texts()
+  # steering stopped more than a second before the fault (a stop): the existing prompt, no strong warning
+  d = Drive()
+  lateral_only(d)
+  d.step(active=False, seconds=1.01)
+  withdrawn(d, 3)
+  assert TI_WITHDRAWN not in d.texts() and d.sounds(AudibleAlert.warningSoft) == 0
+  # every other car: nothing
+  param0 = ti_re()
+  param0.safetyConfigs[0].safetyParam = 0
+  d = Drive(param0)
+  lateral_only(d)
+  withdrawn(d, 3)
+  assert TI_WITHDRAWN not in d.texts()
 
 
 def test_turn_exceeds_steering_limit_shows_over_it_after_its_sound():

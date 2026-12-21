@@ -22,7 +22,7 @@ from openpilot.selfdrive.selfdrived.events import ET, Alert, AlertSize, AlertSta
 from openpilot.starpilot.aol.intent import ButtonType
 from openpilot.starpilot.aol.runtime import INTENT_MAX_AGE_NS
 from openpilot.starpilot.car.mazda.hybrid_buttons import HornBookmarks, mazda_hybrid_buttons_active, planner_experimental
-from openpilot.starpilot.car.mazda.steer_status import REARM_HINT, SteeringStatus
+from openpilot.starpilot.car.mazda.steer_status import REARM_HINT, STEER_LOSS_RECENT_NS, SteeringStatus
 
 EventName = log.OnroadEvent.EventName
 # looked up once: the gate, the cues and the shutdown tail read them on every selfdrived frame
@@ -117,9 +117,15 @@ class MazdaSelfdrive:
     # with the TI's fault on this carState (on every other frame it would change nothing). CS._get is the reader's own
     # field getter, which attribute access calls: about 3k instructions less on every steering frame (pycapnp 2.1.0;
     # Dom's pandad_api_impl reads every CAN frame through these getters for the same reason)
-    if status.ti_episode_ns or status.ti_since_ns or (lateral_active and kwargs['CS']._get('carFaultedNonCritical')):
-      warned = status.ti_warning(warned, clear_event_types, kwargs['CS'], lateral_active, kwargs['events'],
-                                 kwargs['now_ns'])
+    # with the TI's fault, and on the frames within a second after steering stopped (the TI's fault in the LKAS_BLOCK
+    # band withdraws it at once: steer_status.ti_warning's withdrawn case)
+    CS, now_ns = kwargs['CS'], kwargs['now_ns']
+    if (status.ti_episode_ns or status.ti_since_ns or (lateral_active and CS._get('carFaultedNonCritical')) or
+        (not lateral_active and status.lat_ns and now_ns - status.lat_ns <= STEER_LOSS_RECENT_NS and
+         CS._get('carFaultedNonCritical'))):
+      intent = kwargs['intent']
+      warned = status.ti_warning(warned, clear_event_types, CS, lateral_active, kwargs['events'], now_ns,
+                                 bool(kwargs['enabled'] or intent is not None and intent.lateralArmed))
     out = self.aol_cue.update(warned, clear_event_types, held=held, **kwargs)
     return status.cues(out, warned, clear_event_types, kwargs, aol_enabled, self.aol_cue)
 
