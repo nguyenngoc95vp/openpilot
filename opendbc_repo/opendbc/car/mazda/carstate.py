@@ -84,6 +84,10 @@ class CarState(CarStateBase):
     self.log_ti_faults = ti_re
     # the same car: the car camera's fault (camera_fault), published by card on starpilotCarState for selfdrived
     self.report_camera_fault = ti_re
+    # the same car: the PEDALS early brake switch (NO_BRAKE; BRAKE_ON_2 is its complement on every logged frame). It closes
+    # a median 20 ms before BRAKE_ON (brakePressed, the bit the panda reads), and the always-on startup arm waits for it
+    # too (starpilot/car/mazda/stock_intent.py, observe_physical_samples); nothing else reads it
+    self.brake_switch_released = True
     self.camera_fault = False
     self.ti_seen_run = False
     self.ti_first_ns = 0  # the TI's first frame, its CAN time (0: none yet)
@@ -240,6 +244,8 @@ class CarState(CarStateBase):
     ret.steeringRateDeg = cp.vl["STEER_RATE"]["STEER_ANGLE_RATE"]
 
     ret.brakePressed = cp.vl["PEDALS"]["BRAKE_ON"] == 1
+    if self.report_camera_fault:  # TI_RE
+      self.brake_switch_released = cp.vl["PEDALS"]["NO_BRAKE"] == 1
 
     ret.seatbeltUnlatched = cp.vl["SEATBELT"]["DRIVER_SEATBELT"] == 0
     ret.doorOpen = any([cp.vl["DOORS"]["FL"], cp.vl["DOORS"]["FR"],

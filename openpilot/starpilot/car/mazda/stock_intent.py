@@ -3,25 +3,22 @@ from opendbc.car.mazda.stock_aol import TiReLateralOnlyHold, qualified, ti_re_qu
 from openpilot.selfdrive.car.cruise import CRUISE_LONG_PRESS
 from openpilot.starpilot.aol.intent import AolCardIntent, AOL_TOGGLE, ButtonType
 
-# Startup arm of the Torque Interceptor + radar emulation car (safety param 265, stock_aol.ti_re_qualified). MAIN is
-# on before openpilot starts on this car, and every boot brings transients that are not the driver's doing: the
-# safety-mode switch's canBusMissing/commIssue/controlsMismatch and the TI's CAN_TMO (41--0 06:26:50.8, 45--0
-# 06:25:27.9). They no longer use up the arm; it waits for a steady, healthy drive and then requests lateral once.
-# The panda decides with its own one boot grant (mazda_stock_aol.h: moving, no pedal, a fresh host request).
-# Steady means moving in D (the panda's own vehicle_moving, carState.standstill false) with no speed or hand limit:
-# lateral-only steers from the first motion, and the car controller yields to the driver's hands at crawl speed
-# (carcontroller.LatOnlyCrawlYield). The dwell stays: the boot grant is one per boot and stays pending until the host's
-# next request, so the arm waits for motion that lasts; 16 of 94 moving runs at the December drive starts and in
-# parking lots lasted 1 s or less (logs/tools/zs-inv-real/chatter.txt).
-TI_RE_STARTUP_DWELL_NS = 1_000_000_000       # every startup condition held this long, on card's clock
+# Startup arm of the Torque Interceptor + radar emulation car (safety param 265, stock_aol.ti_re_qualified): the quick
+# start. MAIN is on before openpilot starts on this car, and every boot brings transients that are not the driver's doing:
+# the safety-mode switch's canBusMissing/commIssue/controlsMismatch and the TI's CAN_TMO (41--0 06:26:50.8, 45--0
+# 06:25:27.9). They do not use up the arm; it waits for readiness (startup_native_ready) and requests lateral once.
+# The panda decides with its own one boot grant (mazda_stock_aol.h: moving, D, no brake, no gas, a fresh host request,
+# acknowledged by a later one). So the arm comes on the first frame moving in D (the panda's own vehicle_moving,
+# carState.standstill false) and not rolling back after R or N (stock_aol.after_reverse) with no pedal pressed, at any
+# speed, wheel angle and hand torque: steering 0.13-0.22 s after the first forward frame with neither pedal
+# (logs/tools/zq-inv-arm, the chain model validated against the device). No debounce: no moving run at the drive starts
+# lasted under 310 ms, card and the panda read the same ENGINE_DATA frame at the same 0.1 km/h, and every 50-100 ms of
+# debounce can cost a 100 ms pandad cycle. The 1 s dwell this replaces was set from short moves that were the backward
+# rolls after R (logs/tools/zs-inv-real/chatter.txt), which after_reverse now keeps out.
 TI_RE_STARTUP_RETRIES = 3                    # re-arms after a refused startup arm, only while the panda never granted
-TI_RE_STARTUP_RETRY_GAP_NS = 2_000_000_000   # between two startup arms
-# The startup arm, and only it, also waits for the wheel within this for the whole dwell: the first "Steering Assist On"
-# of a drive and the steering after it never start mid-manoeuvre. Without it the arm came 2-8 s after the first roll in
-# the December parking lots with the wheel turned (43 13:08:57.83 at 350 deg, 44 16:44:42.87 at 545 deg); with it the
-# first chime comes after the first straight second, as on caa35bfac. A MAIN press, the gate (lateral-only steers at any
-# wheel angle once armed) and engaged steering have no wheel condition.
-TI_RE_STARTUP_MAX_STEER_ANGLE_DEG = 45.
+# between two startup arms: the 400 ms missing-grant grace (stock_aol.TI_RE_NATIVE_GRANT_GRACE_NS) plus one pandad cycle,
+# so a re-arm after a pedal-caused drop comes at the next frame with no pedal instead of up to 2 s later
+TI_RE_STARTUP_RETRY_GAP_NS = 500_000_000
 
 
 def _ti_re(cp) -> bool:
@@ -60,6 +57,16 @@ class MazdaStockCardIntent(AolCardIntent):
     # lateral; card reads lateral_only_held and counts no missing grant meanwhile (stock_aol.TiReLateralOnlyHold, card.py)
     self.lateral_only_hold = TiReLateralOnlyHold()
     self.lateral_only_held = False
+    # the PEDALS early brake switch released (opendbc mazda carstate, TI_RE; observe_physical_samples): the startup arm
+    # waits for it as for BRAKE_ON
+    self.brake_switch_released = True
+
+  def observe_physical_samples(self, physical, *, now_ns):
+    """card.py, every frame before update, with the car interface's CarState object (Dom's hook for physical samples
+    that carState does not carry): the PEDALS early brake switch. It closes a median 20 ms (p95 119 ms) before BRAKE_ON,
+    the bit the panda's boot grant reads one PEDALS frame late; on 60--0 card armed 79 ms after it closed (15:10:39.231
+    -> .310), BRAKE_ON rose 11 ms later and the panda refused the arm (logs/tools/zq-inv-holds/q1_brake.txt)."""
+    self.brake_switch_released = bool(getattr(physical, 'brake_switch_released', True))
 
   def observe_startup_readiness(self, sm, CS, *, native, panda_ready, now_ns, producer):
     from openpilot.starpilot.aol.intent import disarming_fault
@@ -84,7 +91,7 @@ class MazdaStockCardIntent(AolCardIntent):
       faults = [event for event in events if disarming_fault([event], CS)]
       if events_current and faults and not availability_only(faults):
         if ti_re:
-          # TI_RE: a disarming event (the boot transients above) only restarts the steady-drive dwell
+          # TI_RE: a disarming event (the boot transients above) only withholds the arm while it is current
           self.startup_binding = None
           self.startup_main_source_ns = 0
         else:
@@ -228,12 +235,12 @@ class MazdaStockCardIntent(AolCardIntent):
                 state.steerFaultPermanent or state.accFaulted or (self.cancel_held and any(self.settings.cancel_actions)))
 
   def _ti_re_startup(self, state, *, healthy, available, now_ns, fault_active) -> None:
-    """TI_RE startup arm, after the base update: arm once every startup condition (readiness, no fault, D, moving and
-    not rolling back after R or N (stock_aol.after_reverse), the wheel within TI_RE_STARTUP_MAX_STEER_ANGLE_DEG, CANCEL
-    not held) has held for TI_RE_STARTUP_DWELL_NS with no pedal pressed at the arm itself; a stop or a wheel past the
-    limit restarts the dwell. Re-arm (at most
-    TI_RE_STARTUP_RETRIES times, TI_RE_STARTUP_RETRY_GAP_NS apart) when the panda refused the arm before it ever granted,
-    because its boot grant survives a refusal (a pedal pressed before its first PEDALS frame after the request)."""
+    """TI_RE startup arm (the quick start), after the base update: arm on the first frame where every startup condition
+    holds (readiness, no fault, D, moving and not rolling back after R or N, no steer fault, CANCEL not held) with no
+    pedal pressed: BRAKE_ON, the PEDALS early brake switch and the gas all released, as the panda's boot grant needs.
+    Re-arm (at most TI_RE_STARTUP_RETRIES times, TI_RE_STARTUP_RETRY_GAP_NS apart) when the panda refused the arm before
+    it ever granted, because its boot grant survives a refusal (a pedal pressed before its first PEDALS frame after the
+    request)."""
     recorded = self.latch_clear_count != self.startup_clear_count
     self.startup_clear_count = self.latch_clear_count
     if self.startup_latched and not self.allowed_latch:
@@ -241,33 +248,22 @@ class MazdaStockCardIntent(AolCardIntent):
       if (recorded and self.latch_clear_reason == 'native_rejection' and available and not self.startup_closed and
           self.startup_arms <= TI_RE_STARTUP_RETRIES):
         self.startup_main_pending = True
-        self.startup_main_source_ns = 0
     if not self.startup_main_pending:
       if self.startup_arms and healthy and self._startup_ended(state, available):
         self.startup_closed = True
       return
     if not healthy:
-      self.startup_main_source_ns = 0
       return
     if self._startup_ended(state, available):
       self.startup_main_pending = False
       self.startup_closed = True
-      self.startup_main_source_ns = 0
       return
-    steady = bool(self.startup_native_ready and not fault_active and not self._fault_inhibit and now_ns > 0 and
-                  state.gearShifter == structs.CarState.GearShifter.drive and not state.standstill and
-                  not self.lateral_only_hold.after_reverse and
-                  abs(state.steeringAngleDeg) <= TI_RE_STARTUP_MAX_STEER_ANGLE_DEG and
-                  not state.steerFaultTemporary and not self.cancel_held)
-    if not steady:
-      self.startup_main_source_ns = 0
-    elif not self.startup_main_source_ns:
-      self.startup_main_source_ns = now_ns
-    elif (now_ns - self.startup_main_source_ns >= TI_RE_STARTUP_DWELL_NS and
-          (not self.startup_arms or now_ns - self.startup_arm_ns >= TI_RE_STARTUP_RETRY_GAP_NS) and
-          not state.brakePressed and not state.gasPressed):
+    if (self.startup_native_ready and not fault_active and not self._fault_inhibit and now_ns > 0 and
+        state.gearShifter == structs.CarState.GearShifter.drive and not state.standstill and
+        not self.lateral_only_hold.after_reverse and not state.steerFaultTemporary and not self.cancel_held and
+        not state.brakePressed and self.brake_switch_released and not state.gasPressed and
+        (not self.startup_arms or now_ns - self.startup_arm_ns >= TI_RE_STARTUP_RETRY_GAP_NS)):
       self.startup_main_pending = False
-      self.startup_main_source_ns = 0
       self.startup_arms += 1
       self.startup_arm_ns = now_ns
       self.startup_latched = True

@@ -115,7 +115,7 @@ def test_card_copy_holds_the_same_frames_as_the_gate():
 
 def test_card_keeps_the_latch_and_counts_no_missing_grant_while_rolling_back():
   card = Card()
-  card.run(driving(), 1.01)
+  card.run(driving(), 0.01)  # the quick start: the first frame moving in D arms
   card.run(driving(), 0.2, granted=True)
   assert card.intent.allowed_latch
   # a 3-point turn mid-drive with the latch held: R, then D while still rolling back, faster than card's 3 m/s bound

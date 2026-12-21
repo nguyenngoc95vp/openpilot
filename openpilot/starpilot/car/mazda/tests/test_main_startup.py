@@ -1,12 +1,13 @@
-import math
 from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace as NS
 
 import pytest
 from opendbc.car import gen_empty_fingerprint, structs
 from opendbc.car.mazda.interface import CarInterface
 from opendbc.car.mazda.values import CAR
 from openpilot.starpilot.aol.intent import AolSettings
-from openpilot.starpilot.car.mazda.stock_intent import TI_RE_STARTUP_MAX_STEER_ANGLE_DEG, MazdaStockCardIntent
+from openpilot.starpilot.car.mazda.stock_intent import TI_RE_STARTUP_RETRY_GAP_NS, MazdaStockCardIntent
 
 
 @pytest.mark.parametrize('identity', (CAR.MAZDA_CX5_2022, CAR.MAZDA_CX9_2021))
@@ -109,7 +110,8 @@ def driving(v=6.0, **fields):
 
 
 class Card:
-  """card.py's per-frame order for this intent: startup readiness, the Mazda native observation and rejection, update."""
+  """card.py's per-frame order for this intent: startup readiness, the Mazda native observation and rejection, the
+  physical sample (the early brake switch, observe_physical_samples), update."""
   def __init__(self, cp=None):
     from openpilot.starpilot.tests.test_ford_reverse_intent import NOW
     self.cp = cp or ti_re_cp()
@@ -117,7 +119,7 @@ class Card:
     self.now, self.tick, self.pending_since = NOW, 0, 0
     self.arms = []
 
-  def step(self, cs, *, granted=False, requested=None, faults=(), fault_active=False, dt=10_000_000):
+  def step(self, cs, *, granted=False, requested=None, faults=(), fault_active=False, dt=10_000_000, brake_switch=True):
     from opendbc.car.mazda.stock_aol import native_observation, temporary_restriction
     from openpilot.starpilot.aol.vehicle import native_latch_rejected
     from openpilot.starpilot.tests.test_ford_reverse_intent import PRODUCER, change, sample
@@ -138,6 +140,7 @@ class Card:
                                                       now_ns=self.now, pending_since_ns=self.pending_since)
     rejected = reset or native_latch_rejected(self.cp, native, state=cs.as_reader())
     rejection_ns = self.now if reset else int(native.observedMonoTime) if rejected else 0
+    self.intent.observe_physical_samples(NS(brake_switch_released=brake_switch), now_ns=self.now)
     arms = self.intent.startup_arms
     self.intent.update(cs.as_reader(), fault_active=fault_active, now_ns=self.now, native_rejection_ns=rejection_ns)
     if self.intent.startup_arms != arms:
@@ -150,14 +153,20 @@ class Card:
     return self.intent.allowed_latch
 
 
-def test_ti_re_boot_transients_restart_the_dwell_instead_of_using_up_the_arm():
+def test_constants():
+  # the quick start: no dwell, no wheel angle; the retry gap is the 400 ms grace plus one pandad cycle
+  from openpilot.starpilot.car.mazda import stock_intent
+  assert TI_RE_STARTUP_RETRY_GAP_NS == 500_000_000 and stock_intent.TI_RE_STARTUP_RETRIES == 3
+  for gone in ('TI_RE_STARTUP_DWELL_NS', 'TI_RE_STARTUP_MAX_STEER_ANGLE_DEG'):
+    assert not hasattr(stock_intent, gone), gone
+
+
+def test_ti_re_boot_transients_withhold_the_arm_instead_of_using_it_up():
   card = Card()
   for faults in (('controlsMismatch',), ('canBusMissing',), ('commIssue',)):
     card.run(driving(), 0.5, faults=faults)
     assert card.intent.startup_main_pending and not card.intent.startup_native_ready and not card.intent.allowed_latch
-  card.run(driving(), 0.99)
-  assert not card.intent.allowed_latch and card.intent.startup_main_pending
-  assert card.run(driving(), 0.03) and card.intent.startup_arms == 1 and not card.intent.startup_main_pending
+  assert card.step(driving()) and card.intent.startup_arms == 1 and not card.intent.startup_main_pending
   # param 0 keeps Dom's rule: the same transient uses the startup arm up
   stock = CarInterface.get_params(CAR.MAZDA_CX9_2021, gen_empty_fingerprint(), [], False, False, False)
   stock.alternativeExperience = 32
@@ -167,79 +176,68 @@ def test_ti_re_boot_transients_restart_the_dwell_instead_of_using_up_the_arm():
   assert not stock_card.run(driving(), 2.0)
 
 
-def test_ti_re_arm_needs_one_second_of_motion_in_d():
-  # the zero-speed build: from the first motion (carState.standstill false), at a creep too; caa35bfac needed 4.5 m/s
+def test_ti_re_arms_at_the_first_roll_in_d():
+  # the quick start: on the first moving frame in D (carState.standstill false, the panda's vehicle_moving), at a creep
   card = Card()
   assert not card.run(driving(0., standstill=True), 5.0) and card.intent.startup_main_pending
-  card.run(driving(0.3), 1.0)
-  assert not card.intent.allowed_latch  # the first moving sample starts the dwell; 1.0 s has not passed yet
-  assert card.step(driving(0.3))
-  assert card.arms == [card.now]
-  # a fault, readiness loss, a steer fault or a stop restarts the dwell
+  assert card.step(driving(0.3)) and card.arms == [card.now]
+  # a fault, readiness loss, a steer fault or a stop withholds it on that frame only
   for interrupt in ({'fault_active': True}, {'faults': ('controlsMismatch',)}):
     card = Card()
-    card.run(driving(), 0.9)
-    card.step(driving(), **interrupt)
-    assert not card.run(driving(), 0.99) and card.run(driving(), 0.03)
+    assert not card.step(driving(), **interrupt) and card.arms == []
+    assert card.step(driving()) and len(card.arms) == 1
   for cs in (driving(0., standstill=True), driving(steerFaultTemporary=True)):
     card = Card()
-    card.run(driving(0.5), 0.9)
-    card.step(cs)
-    assert not card.run(driving(0.5), 0.99) and card.run(driving(0.5), 0.03)
-  # stop-and-go before the arm: each stop restarts it (16 of 94 December moving runs lasted 1 s or less)
+    assert not card.step(cs) and card.arms == []
+    assert card.step(driving(0.5)) and len(card.arms) == 1
+
+
+def test_ti_re_a_stop_right_after_the_arm_keeps_the_latch():
+  # stop-and-go at the first roll: the panda grants at its next PEDALS frame while moving, or at the next roll; below 3 m/s
+  # and at the standstill card counts no missing grant (temporary_restriction, the gate's copy), so nothing is used up
   card = Card()
+  assert card.step(driving(0.3))
   for _ in range(5):
-    card.run(driving(0.6), 0.8)
-    card.run(driving(0., standstill=True), 0.3)
-  assert not card.intent.allowed_latch and card.arms == []
-  assert card.run(driving(0.6), 1.02) and len(card.arms) == 1
+    assert card.run(driving(0., standstill=True), 0.3)
+    assert card.run(driving(0.6), 0.2)
+  assert len(card.arms) == 1
+  assert card.run(driving(0.8), 0.2, granted=True) and card.intent.startup_closed
 
 
-def test_ti_re_hands_on_the_wheel_do_not_hold_off_the_arm():
-  # the TI reads 8-16 counts with hands guiding the wheel; with the crawl-speed yield in the car controller the hands
-  # no longer matter to the arm at all (caa35bfac waited above 15 units: 45--0 armed 1.25 s later, at 06:25:36.662)
-  for torque in (12, -20, 30):
+def test_ti_re_hands_and_wheel_do_not_hold_off_the_arm():
+  # the owner's choice: "Start at first roll, any angle" (F1's 45 deg wait is gone; two December lot starts had the wheel
+  # at 350-545 deg there). The crawl yield (carcontroller.LatOnlyCrawlYield) gives way to the hands below 4.5 m/s
+  for angle, torque in ((300., 12), (-545., -20), (0., 30), (90., 0)):
     card = Card()
-    assert card.run(driving(steeringTorque=torque, steeringPressed=True), 1.1), torque
+    assert card.step(driving(1.5, steeringAngleDeg=angle, steeringTorque=torque, steeringPressed=abs(torque) > 6)), angle
 
 
-@pytest.mark.parametrize('pedal', ('brakePressed', 'gasPressed'))
-def test_ti_re_waits_for_the_pedal_to_be_released(pedal):
+@pytest.mark.parametrize('pedal', ('brakePressed', 'gasPressed', 'brake_switch'))
+def test_ti_re_waits_for_every_pedal_to_be_released(pedal):
   card = Card()
+  held = {'brake_switch': False} if pedal == 'brake_switch' else {}
+  cs = driving() if pedal == 'brake_switch' else driving(**{pedal: True})
   # never armed while the pedal is held: the harness's refused grant would clear such an arm 400 ms later, so the latch
   # alone cannot show it
-  assert not card.run(driving(**{pedal: True}), 5.0) and card.arms == [] and card.intent.startup_main_pending
-  assert card.step(driving())  # dwell long done: arms at the first sample with no pedal, as the panda grants then
+  for _ in range(500):
+    card.step(cs, **held)
+  assert card.arms == [] and card.intent.startup_main_pending
+  assert card.step(driving())  # at the first frame with every pedal up, as the panda grants then
   assert len(card.arms) == 1
 
 
-@pytest.mark.parametrize('angle', (300., -300., 46.))
-def test_ti_re_first_arm_waits_for_the_wheel_within_45_deg(angle):
-  # parking lots: without the wheel condition route 43 armed at 350 deg, 44 at 545 (logs/tools/zs/zs_startup_scan.txt),
-  # mid-manoeuvre; the first chime of a drive now comes after 1 s of motion in D with the wheel within 45 deg
-  assert TI_RE_STARTUP_MAX_STEER_ANGLE_DEG == 45.
+def test_ti_re_waits_for_the_early_brake_switch_as_on_60_0():
+  # 60--0 12-20 15:10:39: the early switch closed at .231 with BRAKE_ON still clear; card armed at .310 and BRAKE_ON rose
+  # at .321, so the panda never granted (it reads BRAKE_ON one PEDALS frame late) and the latch fell at .730
   card = Card()
-  assert not card.run(driving(1.5, steeringAngleDeg=angle, steeringTorque=30.), 5.0)
-  assert card.arms == [] and card.intent.startup_main_pending
-  straight = driving(1.5, steeringAngleDeg=math.copysign(45., angle), steeringTorque=30.)  # the limit itself counts
-  card.run(straight, 1.0)
-  assert not card.intent.allowed_latch and card.arms == []  # the dwell starts with the wheel within 45 deg
-  assert card.step(straight) and len(card.arms) == 1  # the hands still do not matter
-
-
-def test_ti_re_wheel_through_centre_restarts_the_dwell():
-  # a lot manoeuvre: the wheel passes through centre between two turns; 0.9 s straight is not a straight stretch
-  card = Card()
-  card.run(driving(1.5, steeringAngleDeg=350.), 2.0)
-  card.run(driving(1.5, steeringAngleDeg=10.), 0.9)
-  card.run(driving(1.5, steeringAngleDeg=-300.), 2.0)
-  assert not card.intent.allowed_latch and card.arms == []
-  card.run(driving(1.5, steeringAngleDeg=-20.), 1.0)
-  assert card.step(driving(1.5, steeringAngleDeg=-20.)) and len(card.arms) == 1
+  assert not card.step(driving(4.5), brake_switch=False) and card.arms == []
+  assert not card.step(driving(4.5, brakePressed=True), brake_switch=False)
+  # the release: BRAKE_ON falls first, the early switch on the same frame or within about 20 ms (p95 22 ms of 406)
+  assert not card.step(driving(4.4), brake_switch=False)
+  assert card.step(driving(4.4)) and len(card.arms) == 1
 
 
 def test_ti_re_a_main_press_arms_at_any_wheel_angle():
-  # the wheel condition is the startup arm's only: the driver's own MAIN press arms in a turn as before
   card = Card()
   off = driving(1.5, steeringAngleDeg=350.)
   off.cruiseState.available = False
@@ -257,7 +255,7 @@ def test_ti_re_never_arms_outside_drive(gear):
   if gear != 'park':  # D while still rolling after R or N is rolling back until a standstill in D (test_rolling_back.py)
     assert not card.run(driving(), 2.0) and card.arms == []
     card.run(driving(0., standstill=True), 0.1)
-  assert card.run(driving(), 1.02)
+  assert card.step(driving())
 
 
 @pytest.mark.parametrize('ending', ('engaged', 'main_off', 'permanent', 'acc_fault', 'disabled'))
@@ -284,28 +282,38 @@ def test_ti_re_startup_ends_like_param_0(ending):
   assert bool(card.intent.physical_arm_ns) == (ending == 'main_off')
 
 
-def test_ti_re_retries_a_refused_arm_at_most_three_times_two_seconds_apart():
+def test_ti_re_retries_a_refused_arm_at_most_three_times_half_a_second_apart():
   from opendbc.car.mazda.stock_aol import TI_RE_NATIVE_GRANT_GRACE_NS
   card = Card()
   card.run(driving(), 30.0)  # the panda never grants (a pedal at its PEDALS frame, or its boot grant already used)
   assert len(card.arms) == 4 and card.intent.startup_arms == 4
-  assert all(b - a >= 2_000_000_000 for a, b in zip(card.arms, card.arms[1:], strict=False))
+  # each re-arm at the first frame after the gap: the refusal (the 400 ms grace) came first
+  assert all(500_000_000 <= b - a <= 510_000_000 for a, b in zip(card.arms, card.arms[1:], strict=False))
   assert not card.intent.allowed_latch and not card.intent.startup_main_pending
   assert card.intent.latch_clear_reason == 'native_rejection'
   # each refused arm lasted the TI_RE grace: requested, never granted
   card = Card()
-  card.run(driving(), 1.01)
-  assert card.intent.allowed_latch
+  assert card.step(driving())
   card.run(driving(), (TI_RE_NATIVE_GRANT_GRACE_NS - 20_000_000) / 1e9)
   assert card.intent.allowed_latch
   card.run(driving(), 0.03)
   assert not card.intent.allowed_latch and card.intent.startup_main_pending
 
 
+def test_ti_re_rearm_after_a_pedal_caused_drop_waits_only_for_the_pedal():
+  # 4f--0 12-13 20:01:12.258: the brake came 16 ms after the arm, before the panda's PEDALS frame, so no grant; above
+  # 3 m/s the grace drops the latch, and the re-arm comes at the next frame with no pedal, not 2 s after the first arm
+  card = Card()
+  assert card.step(driving(4.0))
+  card.run(driving(4.0, brakePressed=True), 0.41)
+  assert not card.intent.allowed_latch and card.intent.startup_main_pending
+  card.run(driving(4.0, brakePressed=True), 0.3)
+  assert card.step(driving(4.0)) and len(card.arms) == 2 and card.arms[1] - card.arms[0] == 720_000_000
+
+
 def test_ti_re_refused_with_lateral_requested_but_denied_also_retries():
   card = Card()
-  card.run(driving(), 1.01)
-  assert card.intent.allowed_latch
+  assert card.step(driving())
   card.step(driving(), requested=True)  # the panda's boot grant was used up (e.g. SET below MRCC's floor): denied
   assert not card.intent.allowed_latch and card.intent.startup_main_pending
   card.run(driving(), 30.0, requested=None)
@@ -314,8 +322,7 @@ def test_ti_re_refused_with_lateral_requested_but_denied_also_retries():
 
 def test_ti_re_no_retry_once_the_panda_granted():
   card = Card()
-  card.run(driving(), 1.01)
-  assert card.intent.allowed_latch
+  assert card.step(driving())
   card.run(driving(), 0.2, granted=True)
   assert card.intent.allowed_latch and card.intent.startup_closed
   card.step(driving(), requested=True)  # a later refusal ends it: MAIN cycle or SET, as today
@@ -325,19 +332,25 @@ def test_ti_re_no_retry_once_the_panda_granted():
 
 def test_ti_re_engagement_or_main_off_after_the_arm_ends_retries():
   card = Card()
-  card.run(driving(), 1.01)
-  assert card.intent.allowed_latch
+  assert card.step(driving())
   engaged = driving()
   engaged.cruiseState.enabled = True
   card.step(engaged)
   assert card.intent.startup_closed
   card = Card()
-  card.run(driving(), 1.01)
+  assert card.step(driving())
   off = driving()
   off.cruiseState.available = False
   card.step(off)
   assert not card.intent.allowed_latch and card.intent.startup_closed
   assert not card.run(driving(), 10.0) and len(card.arms) == 1
+
+
+def test_card_py_hands_the_physical_sample_to_the_intent_before_update():
+  # observe_physical_samples is Dom's card hook (card.py), called with CI.CS before the intent's update every frame
+  src = (Path(__file__).resolve().parents[5] / 'openpilot/selfdrive/car/card.py').read_text()
+  hook = src.index("observe_physical = getattr(self.aol_card_intent, 'observe_physical_samples', None)")
+  assert src.index('observe_physical(self.CI.CS, now_ns=now_ns)', hook) < src.index('self.aol_card_intent.update(CS,', hook)
 
 
 def test_native_grant_grace_is_400_ms_for_ti_re_and_200_ms_for_param_0():

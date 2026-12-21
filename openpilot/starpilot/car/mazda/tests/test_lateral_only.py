@@ -61,7 +61,7 @@ def test_card_restriction_covers_the_gated_range_for_ti_re_only():
 
 def test_card_keeps_the_latch_through_a_stop_and_drops_a_real_refusal_above_the_resume_speed():
   card = Card()
-  card.run(driving(), 1.01)
+  card.run(driving(), 0.01)  # the quick start: the first frame moving in D arms
   card.run(driving(), 0.2, granted=True)
   assert card.intent.allowed_latch
   stopped = driving(0., standstill=True)
@@ -76,7 +76,7 @@ def test_card_keeps_the_latch_through_a_stop_and_drops_a_real_refusal_above_the_
   card.step(driving(5.0), requested=True)    # a refusal while moving is genuine: dropped at once
   assert not card.intent.allowed_latch
   card = Card()
-  card.run(driving(), 1.01)
+  card.run(driving(), 0.01)  # the quick start: the first frame moving in D arms
   card.run(driving(), 0.2, granted=True)
   card.run(driving(5.0), 0.39)               # no grant (nothing requested) while moving: the 400 ms grace, then dropped
   assert card.intent.allowed_latch
@@ -322,7 +322,7 @@ def test_card_never_counts_a_missing_grant_while_selfdrived_withholds_lateral_on
 
 def test_card_keeps_the_latch_through_a_stop_and_drops_a_missing_grant_400_ms_after_it_at_3_mps():
   card = Card()
-  card.run(driving(), 1.01)
+  card.run(driving(), 0.01)  # the quick start: the first frame moving in D arms
   card.run(driving(), 0.2, granted=True)
   assert card.intent.allowed_latch
   card.run(driving(0., standstill=True), 2.0)                        # a stop: selfdrived withholds, nothing requested
