@@ -261,11 +261,12 @@ class MazdaStockCardIntent(AolCardIntent):
       self.startup_main_pending = False
       self.startup_closed = True
       return
+    # the pedals first: a drive start usually waits for the gas lift-off or the brake release, so most waiting frames
+    # read the fewest carState fields
     if (self.startup_native_ready and not fault_active and not self._fault_inhibit and now_ns > 0 and
-        state.gearShifter == structs.CarState.GearShifter.drive and not state.standstill and
-        not self.lateral_only_hold.after_reverse and not state.steerFaultTemporary and not self.cancel_held and
-        not state.doorOpen and not state.seatbeltUnlatched and
-        not state.brakePressed and self.brake_switch_released and not state.gasPressed and
+        not state.standstill and not state.gasPressed and not state.brakePressed and self.brake_switch_released and
+        state.gearShifter == structs.CarState.GearShifter.drive and not self.lateral_only_hold.after_reverse and
+        not state.steerFaultTemporary and not self.cancel_held and not state.doorOpen and not state.seatbeltUnlatched and
         (not self.startup_arms or now_ns - self.startup_arm_ns >= TI_RE_STARTUP_RETRY_GAP_NS)):
       self.startup_main_pending = False
       self.startup_arms += 1
