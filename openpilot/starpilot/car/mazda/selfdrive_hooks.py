@@ -137,6 +137,15 @@ class MazdaSelfdrive:
     shutdown tail, ParkedOffTail). True when it dropped them. TI_RE only."""
     return self.parked_off is not None and self.parked_off.update(events, CS, sm, enabled=enabled, now_ns=now_ns)
 
+  def ti_driver_override(self, CS) -> bool:
+    """selfdrived.step's armed-AOL steerTempUnavailableSilent: not for the Torque Interceptor's own handover (its driver
+    override or ramp-down: steerFaultTemporary with no TI fault, carstate.ti_fault). The driver is pushing the wheel and
+    card keeps the latch through it (aol.ti_steer_pause); lateral-only resumes by itself when the TI is back in RUN, so
+    the relaxed tail of a push no longer plays "Steering Assist Temporarily Unavailable", the same prompt as "Steering
+    Assist On" (5f--6 14:48:47.60, 54--15 12:35:53.55 replayed with the latch held; 5 of 8 logged overrides had
+    0.08-0.20 s of relaxed hands before RUN). A TI fault keeps it (steer_status' warning covers it). TI_RE only."""
+    return bool(self.ti_re and CS.steerFaultTemporary and not CS.carFaultedNonCritical)
+
   def lateral_only_inhibit(self, CS, *, active: bool, armed: bool | None = None, now_ns: int = 0) -> bool:
     """selfdrived._decide_aol_axes' lateral_inhibit: True withholds lateral-only output (LateralOnlyGate). Never while
     openpilot is active: engaged steering (at a standstill too) is unchanged. `armed` is the accepted intent's

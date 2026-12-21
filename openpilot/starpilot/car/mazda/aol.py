@@ -365,6 +365,23 @@ def retain_standstill_refusal(feedback, sm, cp, cs, axis, now_ns, *, current, co
                   for start, moved in getattr(feedback, 'mazda_ended_stops', ())))
 
 
+def ti_steer_pause(cp, cs) -> bool:
+  """TI_RE: card's transport feedback (TransportPauseFeedback.observe) reads the Torque Interceptor's own steer fault as a
+  paused output, not a lost transport, as it reads a paused intent: the panda decides from there.
+
+  On this car carState.steerFaultTemporary means only LKAS_BLOCK (below about 25 mph) with the TI not in RUN
+  (opendbc mazda carstate): its driver override (STATE 2, DRIVER_OVER: a hard push on the wheel, 43-63 TI units), its
+  ramp-down, or its own fault. selfdrived withdraws lateral on it (runtime.decide_axes), and _healthy_transport_native
+  then has no native, so a withdrawal that no event explains (the hands pressed at the onset: car_events'
+  no_steer_warning, no steerTempUnavailable*) reset the latch as a lost transport: 5f--6 12-20 14:48:46.612 (D, 2.9 m/s,
+  the brake held), 54--15 12-18 12:35:48.918 (D, 0.39 m/s), 5b--18 12-20 12:52:01.187 (R). The panda never reads the
+  TI (mazda_stock_aol.h) and keeps its token, so lateral-only resumes when the TI is back in RUN (5f--3 14:46:03.654,
+  32 ms after a TI fault's steerFaultTemporary cleared). The panda's wire still decides: the same session, a fresh wire,
+  the panda inventory, no rx/heartbeat/blocking fault and no refused request (_configured_transport_native)."""
+  return bool(cs.steerFaultTemporary and cs.canValid and not cs.canTimeout and not cs.steerFaultPermanent and
+              not cs.accFaulted and ti_re_qualified(cp, marked_only=True))
+
+
 def physical_cancel_lateral_allowed(cp, cs, intent, native, *, settings, previous,
                                     source_ns, now_ns, axis_session_id) -> bool:
   """Let the mapped intent owner apply Cancel while retaining a granted LAT axis."""

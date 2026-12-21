@@ -1601,7 +1601,12 @@ class TransportPauseFeedback:
         self.retention_started_ns = self.retention_event_ns = 0
         self.retention_verified = False
       native = _healthy_transport_native(sm, cp, cs, str(axis.sessionId), now_ns)
-      if (native is None and intent_paused and cs.canValid and not cs.canTimeout and
+      ti_pause = False
+      if cp.brand == 'mazda' and native is None and not intent_paused:
+        # Mazda TI + radar emulation: the Torque Interceptor's own steer fault (its driver override) pauses the output
+        from openpilot.starpilot.car.mazda.aol import ti_steer_pause
+        ti_pause = ti_steer_pause(cp, cs)
+      if (native is None and (intent_paused or ti_pause) and cs.canValid and not cs.canTimeout and
           not cs.steerFaultPermanent and not any(signature[9:13])):
         native = _configured_transport_native(sm, cp, str(axis.sessionId), now_ns,
           require_longitudinal=not (cp.brand == 'ford' and cs.brakePressed))
