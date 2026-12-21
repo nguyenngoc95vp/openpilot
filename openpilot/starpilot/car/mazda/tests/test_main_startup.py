@@ -237,6 +237,15 @@ def test_ti_re_waits_for_the_early_brake_switch_as_on_60_0():
   assert card.step(driving(4.4)) and len(card.arms) == 1
 
 
+@pytest.mark.parametrize('blocker', ('doorOpen', 'seatbeltUnlatched'))
+def test_ti_re_waits_for_the_doors_and_the_belt(blocker):
+  # the gate withholds lateral-only output with a door open or the belt unlatched, so the first On sound and the steering
+  # come together once they are shut and latched (61--0 12-21: the belt unlatched the whole drive)
+  card = Card()
+  assert not card.run(driving(1.0, **{blocker: True}), 5.0) and card.arms == [] and card.intent.startup_main_pending
+  assert card.step(driving(1.0)) and len(card.arms) == 1
+
+
 def test_ti_re_a_main_press_arms_at_any_wheel_angle():
   card = Card()
   off = driving(1.5, steeringAngleDeg=350.)

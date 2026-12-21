@@ -236,8 +236,11 @@ class MazdaStockCardIntent(AolCardIntent):
 
   def _ti_re_startup(self, state, *, healthy, available, now_ns, fault_active) -> None:
     """TI_RE startup arm (the quick start), after the base update: arm on the first frame where every startup condition
-    holds (readiness, no fault, D, moving and not rolling back after R or N, no steer fault, CANCEL not held) with no
-    pedal pressed: BRAKE_ON, the PEDALS early brake switch and the gas all released, as the panda's boot grant needs.
+    holds (readiness, no fault, D, moving and not rolling back after R or N, no steer fault, CANCEL not held, the doors
+    shut and the driver's belt latched) with no pedal pressed: BRAKE_ON, the PEDALS early brake switch and the gas all
+    released, as the panda's boot grant needs. The doors and the belt: selfdrived's gate withholds lateral-only output
+    with either, so an arm there would request nothing; waiting keeps the first "Steering Assist On" and the steering
+    together (on 61--0 the belt stayed unlatched the whole drive and the deployed arm at 08:18:05.628 got no grant).
     Re-arm (at most TI_RE_STARTUP_RETRIES times, TI_RE_STARTUP_RETRY_GAP_NS apart) when the panda refused the arm before
     it ever granted, because its boot grant survives a refusal (a pedal pressed before its first PEDALS frame after the
     request)."""
@@ -261,6 +264,7 @@ class MazdaStockCardIntent(AolCardIntent):
     if (self.startup_native_ready and not fault_active and not self._fault_inhibit and now_ns > 0 and
         state.gearShifter == structs.CarState.GearShifter.drive and not state.standstill and
         not self.lateral_only_hold.after_reverse and not state.steerFaultTemporary and not self.cancel_held and
+        not state.doorOpen and not state.seatbeltUnlatched and
         not state.brakePressed and self.brake_switch_released and not state.gasPressed and
         (not self.startup_arms or now_ns - self.startup_arm_ns >= TI_RE_STARTUP_RETRY_GAP_NS)):
       self.startup_main_pending = False
