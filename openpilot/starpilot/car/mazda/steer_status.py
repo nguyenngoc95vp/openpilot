@@ -19,8 +19,9 @@ warning (before AolCues, so its cues wait behind it): engaged, lateral wanted an
   it at the refused wire and the panda clears its token), when the next brake or CANCEL ends steering instead of
   leaving it to lateral-only. "Steering Assist On" is AolCues' word for the latch rising. A shorter return keeps the
   episode: no second sound.
-cues (after AolCues): mid, normal, LOW, prompt, AolCues' rules (wait at most CUE_DEFER_NS while another alert is up,
-  retired when one appears):
+cues (after AolCues): mid, normal, LOW, AolCues' rules (wait at most CUE_DEFER_NS while another alert is up, retired
+  when one appears); "Steering Assist Off" plays the disengage chime, "Steering Resumed" and "Steering Assist Available"
+  the prompt:
   E1 the latch falls while not engaged with the camera's fault shown: AolCues' own Off cue (steering was active) is
      renamed "Car Camera Unavailable"; otherwise (a refused startup arm or MAIN press) one "Steering Assist Off" / "Car
      Camera Unavailable" per camera episode.
@@ -112,8 +113,9 @@ def _ti_warning(sound: bool, withdrawn: bool = False) -> Alert:
 
 
 def _cue(alert_type: str, text1: str, text2: str, seconds: float) -> Alert:
+  # "Steering Assist Off" chimes (disengage), every other cue beeps (prompt): with the screen off a chime means off
   alert = Alert(text1, text2, AlertStatus.normal, AlertSize.mid if text2 else AlertSize.small, Priority.LOW,
-                VisualAlert.none, AudibleAlert.prompt, seconds)
+                VisualAlert.none, AudibleAlert.disengage if alert_type == OFF_ALERT else AudibleAlert.prompt, seconds)
   alert.alert_type, alert.event_type = alert_type, CUE_EVENT
   return alert
 

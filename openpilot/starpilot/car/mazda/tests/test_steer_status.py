@@ -296,7 +296,7 @@ def test_a_refused_startup_arm_says_the_camera_once_per_episode():
     d.step(armed=False, seconds=1.91)
   assert d.texts() == [('Steering Assist Off', 'Car Camera Unavailable')]
   off = next(e for e in d.log if e[1] == 'Steering Assist Off')
-  assert off[3] == AudibleAlert.prompt and off[4] == AlertStatus.normal
+  assert off[3] == AudibleAlert.disengage and off[4] == AlertStatus.normal  # Off chimes (the owner's choice, 2026-12-21)
 
 
 def test_a_camera_drop_of_lateral_only_renames_the_off_cue():
@@ -671,6 +671,24 @@ def test_no_strong_warning_for_the_drivers_override_or_without_recent_steering()
   lateral_only(d)
   withdrawn(d, 3)
   assert TI_WITHDRAWN not in d.texts()
+
+
+def test_off_chimes_and_every_other_cue_beeps():
+  # the owner's choice (2026-12-21): with the screen off a beep means on and a chime means off. E3: the latch lost while
+  # engaged (no camera), then the brake: "Steering Assist Off" with the disengage chime
+  d = Drive()
+  steer(d, 2)
+  d.step(enabled=True, active=True, armed=False, seconds=0.5)          # the latch falls while engaged
+  start = len(d.log)
+  d.step(enabled=False, active=False, armed=False, alerts=[DISENGAGE])
+  d.step(enabled=False, active=False, armed=False, seconds=3)
+  off = d.log[first(d, 'mazdaSteerOff/notification', start)]
+  assert off[1:4] == ('Steering Assist Off', REARM_HINT, AudibleAlert.disengage)
+  # Steering Resumed (S3's and the TI's) and Steering Assist Available keep the prompt
+  from openpilot.starpilot.car.mazda.steer_status import AVAILABLE_ALERT, OFF_ALERT, ON_ALERT, TI_ON_ALERT, _cue
+  for alert_type, sound in ((ON_ALERT, AudibleAlert.prompt), (TI_ON_ALERT, AudibleAlert.prompt),
+                            (AVAILABLE_ALERT, AudibleAlert.prompt), (OFF_ALERT, AudibleAlert.disengage)):
+    assert _cue(alert_type, 'x', 'y', 1.).audible_alert == sound, alert_type
 
 
 def test_turn_exceeds_steering_limit_shows_over_it_after_its_sound():

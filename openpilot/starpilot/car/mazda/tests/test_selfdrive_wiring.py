@@ -215,6 +215,36 @@ class Cues:
     return self.am.current_alert
 
 
+def test_off_chimes_on_beeps_and_one_chime_with_axis_alerts():
+  # the owner's choice (2026-12-21): "Steering Assist Off" when steering-only is lost by itself plays the disengage chime,
+  # "Steering Assist On" the prompt. AxisAlerts chimes at the latch fall unless another sound is requested on that soundd
+  # tick, and soundd does not restart a sound still playing (0.95 s): a cue within 0.9 s of the fall merges with it
+  from openpilot.selfdrive.selfdrived.events import Alert, AlertSize, AlertStatus, AudibleAlert, Priority, VisualAlert
+  from openpilot.starpilot.car.mazda.selfdrive_hooks import AOL_OFF_CHIME_MERGE_NS
+  assert AOL_OFF_CHIME_MERGE_NS == 900_000_000
+
+  def busy(sound, seconds):
+    a = Alert('Busy', '', AlertStatus.normal, AlertSize.small, Priority.LOW, VisualAlert.none, sound, seconds)
+    a.alert_type, a.event_type = 'busy/warning', 'warning'
+    return a
+
+  def off_cue(**kwargs):
+    c = Cues()
+    c.step(True, True, enabled=True, seconds=1)
+    c.step(True, True, seconds=1)
+    sounds = []
+    for alert in [c.step(False, False, **kwargs)] + [c.step(False, False) for _ in range(300)]:
+      if alert.alert_text_1 == 'Steering Assist Off':
+        sounds.append(alert.audible_alert)
+    return c.cues, sounds[0] if sounds else None
+  assert off_cue() == (['Steering Assist Off'], AudibleAlert.disengage)                       # at once: one chime
+  assert off_cue(alerts=[busy(AudibleAlert.none, 0.5)]) == (['Steering Assist Off'], AudibleAlert.disengage)  # 0.5 s
+  # deferred past the chime behind a silent alert: AxisAlerts already chimed at the fall, so this one is silent
+  assert off_cue(alerts=[busy(AudibleAlert.none, 1.2)]) == (['Steering Assist Off'], AudibleAlert.none)
+  # behind an alert with a sound at the fall, AxisAlerts' chime was dropped: this one chimes
+  assert off_cue(alerts=[busy(AudibleAlert.prompt, 1.2)]) == (['Steering Assist Off'], AudibleAlert.disengage)
+
+
 def test_aol_cues_exist_only_for_ti_re():
   assert MazdaSelfdrive(cx9(), FakeParams()).aol_cue is None
   assert MazdaSelfdrive(ti_re(), FakeParams()).aol_cue is not None

@@ -38,6 +38,11 @@ AOL_OFF_SECONDS = 2.0
 AOL_OFF_RECENT_NS = 2_000_000_000            # Off only when lateral was active this recently
 AOL_CUE_DEFER_NS = 3_000_000_000             # a cue held back by another alert is dropped after this
 AOL_DRIVER_TOGGLE_NS = 1_000_000_000         # a MAIN/LKAS press this recent explains a drop (a mapped AOL toggle)
+# The Off cue plays the disengage chime (disengage.wav, 0.95 s, one shot): with the comma screen off a beep means on and a
+# chime means off. AxisAlerts (starpilot/audio/axis_alerts.py) already chimes at the latch fall on a soundd tick where
+# no other sound is requested, and soundd does not restart a sound that is still playing, so a cue shown within this of
+# the fall merges with that chime; a cue deferred longer behind a silent alert is shown silently instead of chiming twice
+AOL_OFF_CHIME_MERGE_NS = 900_000_000
 
 # Lateral-only gate (LateralOnlyGate). The panda grants a MAIN press as pending and keeps it only if a lateral request
 # follows within 300 ms (mazda_stock_aol.h, AOL_HOST_REQUEST_TIMEOUT_US); at a standstill it then refuses the output (its
@@ -240,10 +245,11 @@ class ParkedOffTail:
     return True
 
 
-def _cue(alert_type, text1, text2, seconds):
-  # mid shows the second line (the StarPilot shell draws text2 only for mid alerts); never above LOW
+def _cue(alert_type, text1, text2, seconds, *, silent=False):
+  # mid shows the second line (the StarPilot shell draws text2 only for mid alerts); never above LOW. Off chimes, On beeps
+  sound = AudibleAlert.none if silent else AudibleAlert.disengage if alert_type == AOL_OFF_ALERT else AudibleAlert.prompt
   alert = Alert(text1, text2, AlertStatus.normal, AlertSize.mid if text2 else AlertSize.small, Priority.LOW,
-                VisualAlert.none, AudibleAlert.prompt, seconds)
+                VisualAlert.none, sound, seconds)
   alert.alert_type, alert.event_type = alert_type, AOL_CUE_EVENT
   return alert
 
@@ -259,7 +265,8 @@ class AolCues:
        disable event explains it (those show their own alert) and no MAIN/LKAS press just did it. Not in P/N/R and not
        on a CAN loss: switching the car off is not a drop the driver needs to hear about.
   A cue waits (at most AOL_CUE_DEFER_NS) while any other alert that is LOW or above, or sounds, is up, and a shown
-  cue is retired as soon as one appears: it never sits above or replaces a safety alert.
+  cue is retired as soon as one appears: it never sits above or replaces a safety alert. On plays the prompt, Off the
+  disengage chime (AOL_OFF_CHIME_MERGE_NS: one chime with AxisAlerts' at the fall).
   """
   def __init__(self):
     self.armed = False
@@ -268,6 +275,7 @@ class AolCues:
     self.last_active_ns = 0
     self.toggle_ns = 0
     self.cue_live = False        # a cue was handed to the AlertManager and may still be up: watch the shown alerts
+    self.fall_sounding = False   # at the latch fall the alert on top had a sound: AxisAlerts' chime was not played
 
   @staticmethod
   def _busy(alerts):
@@ -312,6 +320,10 @@ class AolCues:
     if self.due is None:
       return alerts
     kind, since_ns = self.due
+    if kind == AOL_OFF_ALERT and since_ns == now_ns:
+      # the fall's own frame: whether the alert on top requests a sound (then AxisAlerts' chime was dropped)
+      top = max((*alerts, *shown), key=lambda a: a.priority, default=None)
+      self.fall_sounding = bool(top is not None and top.audible_alert != AudibleAlert.none)
     still = (self.armed and lateral_active and not enabled if kind == AOL_ON_ALERT else
              not self.armed and not enabled and steering_expected)
     if not still or now_ns - since_ns > AOL_CUE_DEFER_NS:
@@ -319,7 +331,8 @@ class AolCues:
     elif not busy:
       self.due, self.cue_live = None, True
       return [*alerts, _cue(AOL_ON_ALERT, "Steering Assist On", "", AOL_ON_SECONDS) if kind == AOL_ON_ALERT else
-              _cue(AOL_OFF_ALERT, "Steering Assist Off", REARM_HINT, AOL_OFF_SECONDS)]
+              _cue(AOL_OFF_ALERT, "Steering Assist Off", REARM_HINT, AOL_OFF_SECONDS,
+                   silent=now_ns - since_ns > AOL_OFF_CHIME_MERGE_NS and not self.fall_sounding)]
     return alerts
 
 
