@@ -254,6 +254,9 @@ def test_ti_re_never_arms_outside_drive(gear):
   cs = driving()
   cs.gearShifter = gear
   assert not card.run(cs, 5.0) and card.intent.startup_main_pending
+  if gear != 'park':  # D while still rolling after R or N is rolling back until a standstill in D (test_rolling_back.py)
+    assert not card.run(driving(), 2.0) and card.arms == []
+    card.run(driving(0., standstill=True), 0.1)
   assert card.run(driving(), 1.02)
 
 

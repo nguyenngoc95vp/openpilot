@@ -10,13 +10,13 @@ selfdrived builds it once (make_selfdrive_hooks, None for every other brand) and
   - aol_cues:       always-on lateral of the Torque Interceptor + radar emulation car (safety param 265): one
                     "Steering Assist On" / "Steering Assist Off" cue per automatic arm or unexplained drop (AolCues)
   - lateral_only_inhibit: the same car's lateral-only output gate in _decide_aol_axes (LateralOnlyGate: withheld only at
-                    a standstill, outside D, with a door or the belt)
+                    a standstill, outside D, with a door or the belt, and rolling back in D after R or N)
   - parked_off_events: the same car's shutdown tail, no CAN-loss alert once it is switched off in P (ParkedOffTail)
 
 MazdaHornBookmark is read once, at construction, as before.
 """
 from opendbc.car import structs
-from opendbc.car.mazda.stock_aol import ti_re_qualified
+from opendbc.car.mazda.stock_aol import after_reverse, ti_re_qualified
 from openpilot.cereal import log
 from openpilot.selfdrive.selfdrived.events import ET, Alert, AlertSize, AlertStatus, AudibleAlert, Priority, VisualAlert
 from openpilot.starpilot.aol.intent import ButtonType
@@ -148,24 +148,28 @@ class MazdaSelfdrive:
 class LateralOnlyGate:
   """Lateral-only output (always-on lateral, openpilot not engaged) of the TI + radar emulation car: withheld at the
   panda's own standstill (carState.standstill, ENGINE_DATA at 0.1 km/h or less: there the panda permits no lateral-only
-  torque), outside D and with a door open or the driver's belt unlatched. Otherwise it is on from the first motion down to
-  the last moving frame, with no speed, wheel or hand condition (at crawl speed the car controller yields to the
-  driver's hands, carcontroller.LatOnlyCrawlYield). Engaged steering is never gated. Output only: card keeps the latch
-  (stock_aol.temporary_restriction and its copy of this pause, stock_aol.TiReLateralOnlyHold; for the panda's refusal
-  decided at the stop starpilot/car/mazda/aol.retain_standstill_refusal).
+  torque), outside D, with a door open or the driver's belt unlatched, and in D after R or N until a standstill in D
+  (stock_aol.after_reverse: rolling back, which the unsigned wheel speeds read as moving). Otherwise it is on from the
+  first motion down to the last moving frame, with no speed, wheel or hand condition (at crawl speed the car controller
+  yields to the driver's hands, carcontroller.LatOnlyCrawlYield). Engaged steering is never gated. Output only: card
+  keeps the latch (stock_aol.temporary_restriction and its copy of this pause, stock_aol.TiReLateralOnlyHold; for the
+  panda's refusal decided at the stop starpilot/car/mazda/aol.retain_standstill_refusal).
 
   An arm made while disengaged (a MAIN press or the startup arm: the latch rising while not engaged and the cruise not
-  engaged, in D, door shut, belt latched) opens a window of TI_RE_STANDSTILL_ARM_REQUEST_NS in which a standstill does
-  not withhold the request, for the panda's pending grant. It ends early with the latch, outside D, a door or the belt;
-  an engagement's arm and the first intent after a restart open none. `paused` (the output withheld when disengaged) is
-  what AolCues reads as held."""
+  engaged, in D, door shut, belt latched, not rolling back) opens a window of TI_RE_STANDSTILL_ARM_REQUEST_NS in which a
+  standstill does not withhold the request, for the panda's pending grant. It ends early with the latch, outside D, a
+  door, the belt or rolling back; an engagement's arm and the first intent after a restart open none. `paused` (the
+  output withheld when disengaged) is what AolCues reads as held."""
   def __init__(self):
     self.paused = True
     self.armed = None  # the intent's lateralArmed last seen; None until one is seen, so a restart is never an arm
     self.arm_ns = 0    # the start of the window after a disengaged arm
+    self.after_reverse = False  # rolling back in D after R or N (stock_aol.after_reverse)
 
   def update(self, CS, *, active: bool, armed: bool | None = None, now_ns: int = 0) -> bool:
-    blocked = CS.gearShifter != DRIVE or CS.doorOpen or CS.seatbeltUnlatched
+    gear = CS.gearShifter
+    self.after_reverse = after_reverse(self.after_reverse, gear, CS)
+    blocked = gear != DRIVE or self.after_reverse or CS.doorOpen or CS.seatbeltUnlatched
     rose = bool(armed and self.armed is False)
     if armed is not None:
       self.armed = bool(armed)

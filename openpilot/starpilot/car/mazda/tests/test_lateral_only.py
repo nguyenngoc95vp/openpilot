@@ -103,7 +103,9 @@ def test_gate_withholds_only_at_a_standstill_outside_d_or_with_a_door_or_the_bel
     cs = driving(1.0)
     cs.gearShifter = gear
     assert gate.update(cs.as_reader(), active=False, armed=True)
-    assert not gated(gate, 0.3)
+    # after R or N, D while still rolling counts as rolling back until a standstill in D (test_rolling_back.py)
+    assert gated(gate, 0.3) is (gear != 'park')
+    assert gated(gate, 0.) and not gated(gate, 0.3)
   # engaged steering is never gated, at a standstill neither; `paused` (AolCues' held) is the disengaged answer
   assert not gated(gate, 0., active=True) and gate.paused
   assert not gated(gate, 0.3, active=True) and not gate.paused
@@ -352,6 +354,11 @@ def test_card_hold_is_ti_re_only_and_never_while_engaged():
     for i, (case, cs) in enumerate(paused.items()):
       intent.update(cs.as_reader(), now_ns=10_000_000 * (i + 1), standard_enabled=engaged)
       assert intent.lateral_only_held is held, (cp.safetyConfigs[0].safetyParam, engaged, case)
+      if case in ('reverse', 'neutral'):  # D while still rolling after R or N: rolling back until a standstill in D
+        intent.update(driving(0.3).as_reader(), now_ns=10_000_000 * (i + 1) + 2_000_000, standard_enabled=engaged)
+        assert intent.lateral_only_held is held, case
+        intent.update(driving(0., standstill=True).as_reader(), now_ns=10_000_000 * (i + 1) + 4_000_000,
+                      standard_enabled=engaged)
       intent.update(driving(0.3, steeringAngleDeg=150.).as_reader(), now_ns=10_000_000 * (i + 1) + 5_000_000,
                     standard_enabled=engaged)
       assert not intent.lateral_only_held, case  # moving in D: no wheel condition any more

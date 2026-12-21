@@ -206,13 +206,13 @@ class MazdaStockCardIntent(AolCardIntent):
       self._last_latch_edge_ns = kwargs.get('now_ns', 0)
     if not available:
       self.allowed_latch = False
+    # the same car state selfdrived's LateralOnlyGate sees; engaged steering is not held (the CarParams check is memoized
+    # for card's frozen CarParams, opendbc/car/frozen_params.py). Before the startup arm, which reads its after_reverse
+    self.lateral_only_held = bool(_ti_re(self.cp) and self.lateral_only_hold.update(state) and
+                                  not kwargs.get('standard_enabled'))
     if ti_re:
       self._ti_re_startup(state, healthy=healthy, available=available, now_ns=kwargs.get('now_ns', 0),
                           fault_active=kwargs.get('fault_active'))
-    # the same car state selfdrived's LateralOnlyGate sees; engaged steering is not held (the CarParams check is memoized
-    # for card's frozen CarParams, opendbc/car/frozen_params.py)
-    self.lateral_only_held = bool(_ti_re(self.cp) and self.lateral_only_hold.update(state) and
-                                  not kwargs.get('standard_enabled'))
     if self.cancel_held:
       self.cancel_ticks += 1
       if self.cancel_ticks == CRUISE_LONG_PRESS:
@@ -228,9 +228,10 @@ class MazdaStockCardIntent(AolCardIntent):
                 state.steerFaultPermanent or state.accFaulted or (self.cancel_held and any(self.settings.cancel_actions)))
 
   def _ti_re_startup(self, state, *, healthy, available, now_ns, fault_active) -> None:
-    """TI_RE startup arm, after the base update: arm once every startup condition (readiness, no fault, D, moving, the
-    wheel within TI_RE_STARTUP_MAX_STEER_ANGLE_DEG, CANCEL not held) has held for TI_RE_STARTUP_DWELL_NS with no pedal
-    pressed at the arm itself; a stop or a wheel past the limit restarts the dwell. Re-arm (at most
+    """TI_RE startup arm, after the base update: arm once every startup condition (readiness, no fault, D, moving and
+    not rolling back after R or N (stock_aol.after_reverse), the wheel within TI_RE_STARTUP_MAX_STEER_ANGLE_DEG, CANCEL
+    not held) has held for TI_RE_STARTUP_DWELL_NS with no pedal pressed at the arm itself; a stop or a wheel past the
+    limit restarts the dwell. Re-arm (at most
     TI_RE_STARTUP_RETRIES times, TI_RE_STARTUP_RETRY_GAP_NS apart) when the panda refused the arm before it ever granted,
     because its boot grant survives a refusal (a pedal pressed before its first PEDALS frame after the request)."""
     recorded = self.latch_clear_count != self.startup_clear_count
@@ -255,6 +256,7 @@ class MazdaStockCardIntent(AolCardIntent):
       return
     steady = bool(self.startup_native_ready and not fault_active and not self._fault_inhibit and now_ns > 0 and
                   state.gearShifter == structs.CarState.GearShifter.drive and not state.standstill and
+                  not self.lateral_only_hold.after_reverse and
                   abs(state.steeringAngleDeg) <= TI_RE_STARTUP_MAX_STEER_ANGLE_DEG and
                   not state.steerFaultTemporary and not self.cancel_held)
     if not steady:
