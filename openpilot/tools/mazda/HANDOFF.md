@@ -96,7 +96,8 @@ after the review of drives 55-61 on 346cc9ab0 (`logs/tools/fd3-*`), the owner ch
 unpushed zero-speed build (zr 8dec797b7, the next section, which stays the fallback) from `logs/tools/zq/SPEC-ZQ.md`
 with three investigations (`logs/tools/zq-inv-arm`, `zq-inv-rollback`, `zq-inv-holds`). One commit per item, each with
 its tests and a negative control (`logs/tools/zq/negctl_q*.txt`):
-- c3a47abc7 **Q2**, no lateral-only output and no startup arm while rolling back in D after R or N;
+- c3a47abc7 **Q2**, no lateral-only output and no startup arm while rolling back in D after R or N (N narrowed to a
+  standstill by 8d905de72, below);
 - 149e04213 **Q1**, the quick start: the startup arm at the first roll in D with no pedal, any wheel angle and speed
   (removes the 1 s dwell and F1's 45 deg wait; the early brake switch; retries 0.5 s apart);
 - 487e93ff4 **Q3**, the startup arm waits for the doors shut and the belt latched;
@@ -105,49 +106,100 @@ its tests and a negative control (`logs/tools/zq/negctl_q*.txt`):
 - 53c087156 **Q7**, a TI fault that takes steering away in the LKAS_BLOCK band gets the strong warning;
 - 15e3d5f15 **Q8**, "Steering Assist Off" (lost by itself) plays the disengage chime;
 - 52a6e9e01, the TI pause only for a held latch and the quick start's pedal terms first (card's frame cost).
+Then three judges on ede29e50c (`logs/tools/zq-judge-safety`, `-realworld`, `-measure`): one blocker, every requirement
+accepted as is or with fixes. Their fixes (`logs/tools/zq-fix/`), each its own commit:
+- 8d905de72 **the blocker (Q2/Q4)**, N sets the rolling-back hold only at a standstill. With N at any speed a shift
+  D -> N -> D made while rolling forward, at any speed, held steering-only until the next stop in D with no sound (the
+  latch stayed armed): with the panda's own code 0 accepted torque frames in the 60 s after the shift at 2, 8, 20 and
+  30 m/s (`zq-judge-safety/out/dnd_at_speed.txt`). Now steering-only is withheld in N only and back at the first D frame,
+  as in zr; an N roll-back after a stop in N is still held. R is unchanged (any speed);
+- a194fbd43, tests only: selfdrived's skip of its armed-AOL "Temporarily Unavailable" for the TI's own handover (Q5) is
+  run, not read, in its test (only its source order was pinned: a neutered call site passed every group);
+- this note's corrections, made in place below: the drive start's readiness and its gain, the gas workaround, P, the
+  crawl yield's give-way, the brake window, the first grant used up silently, the pushes at full lock, the sounds, the
+  MRCC switch, the hill roll-back, the CPU where the new behaviour acts, first-drive items 2, 4 and 8. The commit message
+  of 487e93ff4 (Q3) cites 08:17:51.548 for the arm 61--0 would have had without Q3: that moment is inside the backward
+  roll, which Q2 holds; with Q2 it is 08:17:52.348 (the measurement judge).
 The Torque Interceptor + radar emulation car only (`stock_aol.ti_re_qualified`, `marked_only` where AOL-specific): param 0
 and every other car run what they ran before. Python only: no panda firmware, pandad, cereal or EventName change.
 
 **What the driver notices, against the deployed build (346cc9ab0).** With the comma screen off these are heard plus the
-car's dash: a short beep (prompt) is "Steering Assist On", "Steering Resumed", "Steering Assist Available" or
-"Steering Assist Temporarily Unavailable"; a chime (disengage) is openpilot disengaging or now also "Steering Assist
-Off" (steering-only ended by itself); the long orange tone (warningSoft) with the dash's steer-required light is a
-warning that steering is reduced or gone. Numbers are the logged starts and windows replayed with this build's code.
+car's dash. A short beep (prompt) is "Steering Assist On", "Steering Resumed", "Steering Assist Available" (steering-only
+still needs MAIN cycled or SET), "Steering Assist Temporarily Unavailable", and also the blind-spot and attention
+prompts. A chime (disengage) means something turned off: openpilot itself (a brake or CANCEL while engaged, after which
+steering-only can continue), MAIN, P, or now steering-only by itself ("Steering Assist Off"). The long orange tone
+(warningSoft) with the dash's steer-required light is a warning that steering is reduced or gone. Numbers are the
+logged starts and windows replayed with this build's code (`[inferred]` where open loop).
 - **Drive start on a street.** About 0.2 s after the car first rolls forward in D with neither pedal pressed, once the
-  system is ready (12-16 s after power-on), you hear the beep and it steers, at any speed and wheel angle. 346cc9ab0
-  waited for 10 mph with a straight wheel and light hands. On the 25 logged starts that steered: a median 0.19 s after
-  that first no-pedal roll, 23 of 25 within 0.3 s; earlier than 346cc9ab0 on 14 of 21 (median 8.3 s, up to 51.4 s on
-  60--0) and never later; it also steers on 4 starts where 346cc9ab0 steered nothing in the window
-  (`logs/tools/zq/drive_starts.txt`). If you roll before the system is ready, it comes as soon as it is ready (60--0:
-  rolling at 15:10:01, ready 15:10:06.4, steering 15:10:06.6).
+  system is ready (about 13 s after power-on, and not while still in P: if you sit in P it comes once you leave P), you
+  hear the beep and it steers, at any speed and wheel angle. 346cc9ab0 waited for 10 mph with a straight wheel and light
+  hands. On the 25 logged starts that steered: a median 0.19 s after that first no-pedal roll, 23 of 25 within 0.3 s.
+  Against 346cc9ab0 on the 21 AOL-era starts: earlier on 14 (by a median 8.3 s on those 14, up to 51.4 s in the model on
+  60--0, where the device itself steered only at 15:10:59.17 after the owner cycled MAIN), the same on 7 (6 of them
+  because the gas was held until 346cc9ab0's own arm moment), never later: a median 1.9 s over all 21. It also steers on
+  4 starts where 346cc9ab0 steered nothing in the window (`logs/tools/zq/drive_starts.txt`). If you roll before the
+  system is ready, it comes as soon as it is ready (60--0: rolling at 15:10:01, ready 15:10:06.4, steering 15:10:06.6).
+  On the latest drives (55-61) it is earlier on 8 of 13, the same on 4 where the gas was held from the first roll, and
+  nothing on 61 (the belt) (`logs/tools/zq-judge-realworld/park_after_arm_zq.txt`, a qlog approximation).
 - **With the gas held from the first roll** (12 of the 27 logged starts) it waits for the lift-off and steers about 0.2 s
   after it (51--0: gas 11:58:06-40, steering 11:58:40.567 at 20 mph). The panda's one boot grant needs both pedals up:
   firmware, no host change can move it. To have it from the first roll with the gas held: cycle MAIN in D at a
-  standstill before you pull away (a MAIN press needs no pedal; doors shut, belt latched, stay in D half a second).
+  standstill before you pull away (a MAIN press needs no pedal; doors shut, belt latched, stay in D half a second), but
+  only once the system is ready (about 15 s after power-on and out of P; with the screen off, count it). A MAIN cycle
+  before that is lost and also ends the quick start for the drive (the panda's MAIN off clears its boot grant,
+  `mazda_stock_aol.h:154-157`; card's real intent arms nothing then and nothing after readiness,
+  `zq-judge-realworld/tests/test_zqjrw_main_cycle.txt`): cycle MAIN again later. On 3 of the 13 drives 55-61 the car
+  stood in D 4-13 s before readiness (5b, 5c, 60).
 - **Parking lots and driveways.** The same first roll arms there too, at any wheel angle (the owner's choice; F1's
   45 deg wait is gone): 56--0 06:19:49.867 at 0.58 m/s with the wheel at -73 deg, 5d--0 13:44:02.410 at +449 deg. It
-  may push against your turn until the crawl yield (below 10 mph) gives way to your hands.
+  may push against your turn, up to its 700-count ceiling, until the crawl yield (below 10 mph) gives way, and that needs
+  your hands to push against it by more than about 8 TI units (a resting hand reads 3-4). With a light grip it turns the
+  wheel toward its own path, also while you let a lot turn unwind (56--0 and 59--0: it held against the unwinding about
+  2.5 s after the arm with the hands at -1..+5 units [inferred], `zq-judge-realworld/lot_push_a.txt`). Hold the wheel
+  while manoeuvring.
 - **The brake.** The arm waits for the brake fully up, the pedal's early switch included (it closes about 20 ms before
-  the brake light switch the panda reads); a press that starts in the next tens of milliseconds can still be refused by
-  the panda, and the arm then repeats 0.5 s later at the next moment with no pedal (346cc9ab0: 2 s).
+  the brake light switch the panda reads); a press within about a tenth of a second after the arm (the arm to the
+  panda's grant frame: 17-115 ms, median 76 ms) can still be refused by the panda. Above about 7 mph (3 m/s) the arm then
+  drops and repeats 0.5 s after the first one at the next moment with no pedal (346cc9ab0: 2 s); below it the latch
+  stays armed and steering starts at the next moment moving with both pedals up, with no re-arm.
 - **Belt unlatched or a door open.** No arm and no steering until they are closed while moving in D; the beep and
   steering then come together (346cc9ab0's arm could come first and steer later).
 - **After R, rolling back.** Shifting R -> N -> D while the car still rolls back (the owner's habit at drive starts:
-  55--0 19:44:46.2 at 0.67 m/s): nothing arms and nothing steers until the car has stopped in D; steering then starts at
-  the first forward roll. The same in a 3-point turn with steering-only already on (zr would steer while rolling back).
-  A shift D -> N -> D while still rolling forward is held the same way until the next stop (rare, silent).
+  55--0 19:44:46.2 at 0.67 m/s; 11 of the 13 drives 55-61 start so): nothing arms and nothing steers until the car has
+  stopped in D. The drive's first beep and steering then come at the first forward roll with neither pedal pressed (with
+  the gas held from the stop: at the lift-off, as 55--0 19:44:56.2). In a 3-point turn with steering-only already on it
+  steers again from the first forward roll (zr would steer while rolling back: 54--15 12:35:42.5, 0a--1 10:49:36.8).
+  The same after a stop in N and a roll back in N. A shift D -> N -> D made while still rolling forward is not held
+  (8d905de72): steering-only is withheld in N only and back at the first D frame, as in zr. Held until the next stop in
+  D, silently: a stop in N, then a forward roll in N (downhill, a car wash's conveyor) and D while still rolling (never
+  logged).
 - **Rolling back on a hill** from a stop in D (after the hill launch assist lets go, no gas): NOT held. Nothing on this
   car tells the direction reliably (Known gaps); steering-only can steer from about 0.5 mph rolling back, and the
-  drive's first arm can come on that roll. Hold the wheel and brake. zr steered there too; its arm needed 1 s of it.
-- **Stops, pull-aways, MAIN at a red light, P, the rolling shift, the car camera's fault**: as the zero-speed build
-  (next section): steering down to the last moving frame and from the first roll, silent.
-- **Parking with the wheel at full lock and a hard push.** The TI hands over to you (DRIVER_OVER, 0.5-5 s); steering
-  pauses with no sound and comes back by itself when the TI is back (346cc9ab0: steering-only ended, "Steering Assist
-  Off" in D, a chime in R, until MAIN was cycled: 5f--6 14:48:46, 54--15 12:35:48, 5b--18 12:52:01).
-- **Switching to MRCC with the gas held** (a distance+ long press at speed): steering continues (346cc9ab0: steering-only
-  ended, 14.2 s without steering at 67-71 mph on 5a--5 10:08:32 until SET-). The same for your own CANCEL or the cruise
-  dropping by itself while engaged with the gas held. (The earlier precaution "lift off the gas before holding distance"
-  is no longer needed for steering.)
+  drive's first arm can come on that roll; it keeps steering backward until you brake (in the safety judge's simulation
+  a median 2 s, up to 5 s, with a slow reaction). Hold the wheel and brake. zr steered there too; its arm needed 1 s of it.
+- **Stops, pull-aways, MAIN at a red light, the rolling shift, the car camera's fault**: as the zero-speed build (next
+  section): steering down to the last moving frame and from the first roll, silent at the stop and the pull-away.
+- **P** ends steering-only, as on 346cc9ab0 and zr. It is not silent: the shift into P chimes (AxisAlerts' disengage at
+  the latch fall; every logged drive end, e.g. 55 20:02:14.06), then nothing steers and nothing is heard in D until
+  MAIN is cycled in D or SET pressed. With the quick start the first beep comes in the lot, so a P stop in the lot after
+  it (a garage door, a passenger) leaves the rest of the drive without steering-only until MAIN: 3f 12-10, the quick
+  start's arm at 18:43:53.6, P at 18:44:01.9, then 150 s in D without it, where 346cc9ab0 and zr armed after that P (1 of
+  33 logged drives the quick start arms; `zq-judge-realworld/park_after_arm_zq.txt`). A chime at P means: cycle MAIN
+  once you are in D.
+- **Parking with the wheel at full lock and a hard push.** The TI hands over to you (DRIVER_OVER); steering pauses with
+  no sound and comes back by itself when the TI is back in RUN, 0.5-5 s after the push, and can then turn the wheel
+  toward its path again: keep your hands on while the car moves (346cc9ab0: steering-only ended, "Steering Assist Off"
+  in D, a chime in R, until MAIN was cycled: 5f--6 14:48:46, 54--15 12:35:48, 5b--18 12:52:01). This holds once
+  steering-only is running, after the drive's first beep. A hard push in the first fraction of a second after the
+  drive's first arm (about 50-150 ms after it, before the beep) uses up the panda's one boot grant: no beep and no
+  steering until MAIN is cycled (Known gaps). A push that jumps past the TI's limit with no lighter hands on the frame
+  before still ends steering-only with the chime; none of the 8 logged pushes did (the hands rose through 20-48 units
+  for 3 frames or more first).
+- **Switching to MRCC with the gas held** (a distance+ long press at speed): steering continues and you hear one chime,
+  the cruise going off, not "Steering Assist Off" (346cc9ab0: steering-only ended, a chime cut short and an Off beep,
+  then 14.2 s without steering at 67-71 mph on 5a--5 10:08:32 until SET-). The same for your own CANCEL or the cruise
+  dropping by itself while engaged with the gas held (unit-tested only: no logged case). (The earlier precaution "lift
+  off the gas before holding distance" is no longer needed for steering.)
 - **A TI fault at speed** (above about 25 mph): unchanged, "Steering Reduced / Torque Interceptor Fault: Keep Hands On"
   with the orange tone and the dash for 2 s.
 - **A TI fault below about 25 mph while it steers** (the LKAS_BLOCK band, where the fault takes steering away at once):
@@ -156,20 +208,23 @@ warning that steering is reduced or gone. Numbers are the logged starts and wind
   Resumed": 5f--4 14:46:08.00). One tone per TI episode: slowing into the band inside an episode, or a re-trip within
   a second, only changes the text (5f--3 14:45:56.12 today gave a beep; now silent). "Steering Resumed" (beep) when the TI
   has run again for 1 s.
-- **"Steering Assist Off"** (steering-only ended by itself: the car camera, a refusal) now chimes instead of beeping, so
-  a beep means on and a chime means off. Switching MAIN off chimes as before; "Steering Assist Available" and "Steering
-  Resumed" still beep.
+- **"Steering Assist Off"** (steering-only ended by itself: the car camera, a refusal) now chimes instead of beeping.
+  So a beep means on or available ("Steering Assist On", "Steering Resumed"; "Steering Assist Available" still needs MAIN
+  cycled or SET), and "Temporarily Unavailable", the blind-spot and the attention prompts beep too; a chime means
+  something turned off: openpilot itself (steering-only can continue), MAIN, P, or steering-only by itself. Switching
+  MAIN off chimes as before.
 - **What stays the same**: engaged steering and longitudinal, the safety fix build (S1-S4), the TI warning above the band,
   the gate at a standstill, outside D, with a door or the belt, the crawl yield, F2/F3, MAIN at a standstill, P dropping
   steering-only, Controls Mismatch, every soft or immediate disable.
 
 **How it works.**
-- **Rolling back** (`opendbc/car/mazda/stock_aol.after_reverse`): set by a carState in R or N, cleared by a carState in D
-  at a standstill (ENGINE_DATA at 0.1 km/h or less: the panda's own `vehicle_moving`), unchanged by P, an unknown gear
-  and motion in D. While set: `selfdrive_hooks.LateralOnlyGate` withholds lateral-only output (and opens no arm window),
-  card's copy `stock_aol.TiReLateralOnlyHold` counts no missing grant, and the startup arm does not arm. Engaged steering
-  is never gated. Each logged reversal passed 0.31-1.51 s of ENGINE_DATA standstill; vEgo never reached 0 there, so the
-  rule reads `standstill`, never vEgo.
+- **Rolling back** (`opendbc/car/mazda/stock_aol.after_reverse`): set by a carState in R (any speed) or in N at a
+  standstill, cleared by a carState in D at a standstill (ENGINE_DATA at 0.1 km/h or less: the panda's own
+  `vehicle_moving`), unchanged by P, an unknown gear, motion in N and motion in D (8d905de72: N at any speed held a
+  rolling D -> N -> D to the next stop). While set: `selfdrive_hooks.LateralOnlyGate` withholds lateral-only output (and
+  opens no arm window), card's copy `stock_aol.TiReLateralOnlyHold` counts no missing grant, and the startup arm does
+  not arm. Engaged steering is never gated. Each logged reversal passed 0.31-1.51 s of ENGINE_DATA standstill; vEgo
+  never reached 0 there, so the rule reads `standstill`, never vEgo.
 - **The quick start** (`stock_intent._ti_re_startup`): the first card frame that is ready, healthy, moving in D, not
   rolling back, with no steer fault, CANCEL not held, the doors shut and the belt latched, and with no pedal (BRAKE_ON,
   the PEDALS early switch NO_BRAKE, the gas). The early switch comes from card's own PEDALS parse
@@ -198,7 +253,7 @@ warning that steering is reduced or gone. Numbers are the logged starts and wind
 |---|---|---|
 | Startup arm | `stock_intent._ti_re_startup` | the first steady frame with no pedal (no dwell, no wheel limit) |
 | Startup re-arm gap | `stock_intent.TI_RE_STARTUP_RETRY_GAP_NS` | 0.5 s (was 2 s), 3 retries |
-| Rolling back | `stock_aol.after_reverse`, `TI_RE_REVERSING_GEARS` | R or N until a standstill in D |
+| Rolling back | `stock_aol.after_reverse` | R, or N at a standstill, until a standstill in D (`TI_RE_REVERSING_GEARS` removed) |
 | TI warning in the band: recent steering, sound | `steer_status.STEER_LOSS_RECENT_NS`, `STEER_WARNING_SOUND_NS` | 1 s, 2 s |
 | Off chime merges with AxisAlerts' | `selfdrive_hooks.AOL_OFF_CHIME_MERGE_NS` | 0.9 s (the chime is 0.95 s) |
 | Removed | `TI_RE_STARTUP_DWELL_NS`, `TI_RE_STARTUP_MAX_STEER_ANGLE_DEG` (F1) | 1.0 s, 45 deg |
@@ -226,7 +281,24 @@ warning that steering is reduced or gone. Numbers are the logged starts and wind
   zs/build/bench_instr.py, 3 interleaved reps pinned to a core, 2000 frames): card +0.10 % on the drive start 55--0,
   +0.14 % on the crawl with a lateral-only stop 52--5, +0.18 % on the highway 5a--5 (min to min; rep spread up to
   0.27 %); selfdrived -0.12 to +0.08 %, inside its rep spread. Before 52a6e9e01 card cost +0.5 to +0.8 % on the drive
-  start (the TI pause at the TI's power-up, `cpu/instr_runs.txt`, the profile diff in the commit message).
+  start (the TI pause at the TI's power-up, `cpu/instr_runs.txt`, the profile diff in the commit message). Where the new
+  behaviour acts it stays well under 1 % (the measurement judge, 6 reps, `zq-judge-measure/cpu/`): card +0.65 % on
+  54--15 (the latch kept after the override), selfdrived +0.58 % on 5f--4 (Q7's warning up).
+- [V] The judges' fixes (`logs/tools/zq-fix/`): 8d905de72's rule with the real gate, card's copy and the startup arm on
+  card's carState of all 575 rlogs (44 routes, the zq-inv-holds hx cache; the safety judge's `replay_rollback.py`): line
+  for line the judge's output on ede29e50c (1478 of 1478 moving D frames of the backward rolls after R withheld, the
+  same 22 one-frame holds at a roll's end, no arm inside a roll; `replay_rollback_fixed.txt`). The judge's closed loop
+  with the panda's own code (`dnd_at_speed.py`): torque again at the first D frame after a D -> N -> D at 2, 8, 20 and
+  30 m/s, the latch kept, the flag clear (`dnd_at_speed_fixed.txt`; the judge's unit test of the hold now fails, as it
+  should, `judge_q2_tests_fixed.txt`). The F2 shift test 40 passed with the same verdicts
+  (`test_zsfrw_shift_f2_zqfix.txt`); the stop matrices and the probes have no N in them. Negative controls: the old rule
+  fails 8 of the tests, R only 4 (`negctl_n_rule_old.txt`, `negctl_n_rule_r_only.txt`); a194fbd43's test fails with
+  selfdrived's call site neutered two ways with its text kept (`negctl_q5_selfdrived_skip.txt`). The planned groups once
+  on the final code (`groups_planned.log`): opendbc-mazda 385, car-interfaces 14, car-interfaces-openpilot 7, aol-mazda
+  369, starpilot-mazda 739, card 5, selfdrived 113 (4 known deselected), tools-mazda 73 (2 skipped) passed; `verify.py
+  check --range 346cc9ab0..HEAD` 128 ok before this note's commit (`check_range_pre_handoff.txt`), the ELF check and
+  `verify.py compiled` clean. CPU not re-measured: in D the rule's path is unchanged (it returns on the D branch first),
+  and N reads one more field. Dom's full AOL suite not re-run (no transport_pause change).
 
 **Known gaps, said plainly.**
 - **A roll-back from a stop in D on a hill is not held** (above). The wheel speeds and ENGINE_DATA have no sign; no CAN
@@ -234,16 +306,25 @@ warning that steering is reduced or gone. Numbers are the logged starts and wind
   had the wrong sign 57-73 % of the time in the logged backward rolls, the camera's odometry was right only 47-70 % of
   the time there, and both start 11-13 s after boot [I]. No such roll exists in 155 rlog and 78 qlog starts [I]. See the owner decisions.
 - With the gas held from the first roll the boot grant waits for the lift-off (firmware). SET, RES or a MAIN press before
-  the arm uses the boot grant first, as before. A car camera fault at boot (50--0) clears the boot grant before
-  readiness: MAIN or SET once the fault ends.
-- A brake press that starts in the 20-40 ms between card's arm and the panda's grant frame is refused; above 3 m/s the
-  arm drops after 0.4 s and re-arms 0.5 s after the first arm; below 3 m/s and at a stop the latch waits for the
-  panda's next grantable frame.
-- A grant that lands late (after a first miss) and is followed within about 100 ms by a stop, a shift out of D, a door,
-  the belt or CANCEL is never acknowledged: the boot grant is used up silently (0 of 27 modelled starts; the device did it
-  on 60--1 15:10:57.966 with a CANCEL). MAIN recovers.
-- A MAIN press while rolling back in D after R/N is lost (the gate withholds, so the panda's pending MAIN grant lapses);
-  press it again once stopped in D. A selfdrived or card restart during a roll-back clears the flag for that roll.
+  the arm uses the boot grant first, as before; a MAIN cycle before readiness also ends the quick start for the drive
+  (cycle MAIN again once ready). A car camera fault at boot (50--0) clears the boot grant before readiness: MAIN or SET
+  once the fault ends.
+- A brake press within about a tenth of a second after card's arm (the arm to the panda's grant frame: 17-115 ms, median
+  76 ms over 23 single-arm modelled starts, the measurement judge) is refused; above 3 m/s the arm drops after 0.4 s and
+  re-arms 0.5 s after the first arm; below 3 m/s and at a stop the latch waits for the panda's next grantable frame.
+- The drive's first grant is used up silently when the request it needs is withheld right after the arm: the gate's
+  300 ms arm window bridges only a stop, so a door, the belt, a shift out of D, CANCEL or a steer fault (the TI's
+  DRIVER_OVER from a hard push, e.g. at full lock in a lot) about 50-150 ms after the drive's first arm, or within about
+  100 ms after a late grant (after a first miss), leaves the boot grant unacknowledged: no beep and no steering until
+  MAIN is cycled. The safety judge's closed loop with the panda's code: a DRIVER_OVER at +0/50/100/150/200/300/500 ms
+  after the arm lost it in 1/11/11/1/0/0/0 of 12 runs; the belt unlatched 156 ms after the arm in 1 of 80 door/belt
+  starts; 0 of 27 modelled logged starts; the device did it on 60--1 15:10:57.966 with a CANCEL. The 3 logged pushes at
+  drive starts (54--0 12:21:13.49, 58--0 19:45:20.78, 60--0 15:10:02.30) came with the gas held or before readiness, so
+  none met an arm. Any-angle lot arms make it likelier than in zr. Fails safe (no torque).
+- While the rolling-back flag holds (after R, or after a stop in N, until a standstill in D), a MAIN press made in D is
+  lost (the gate withholds, so the panda's pending MAIN grant lapses); press it again once stopped in D. A selfdrived or
+  card restart during a roll-back clears the flag for that roll. A single ENGINE_DATA zero frame in the middle of a
+  roll-back would clear it too (none in 638 rlogs: the shortest standstill between two moving frames is 0.300 s).
 - The TI pause holds the latch through every TI steer fault in the band with the latch held: the driver's override, the
   TI's ramp-down and a TI fault that never recovers (no torque meanwhile; a fault is told by Q7's warning when steering
   was active within 1 s). A TI fault that begins while steering-only is paused at a stop gets only the old "Temporarily
@@ -251,7 +332,19 @@ warning that steering is reduced or gone. Numbers are the logged starts and wind
 - Engaged, steerTempUnavailableSilent's alert outlasts its event by up to 1.8 s, so at the TI's return its beep can
   surface as Q7's warning gives way (steering-only clears it at once).
 - An Off cue deferred more than 0.9 s behind a silent alert is shown silently (AxisAlerts' chime at the fall said it);
-  none of the 3 logged Off cues was deferred past 0.17 s.
+  none of the 3 logged Off cues was deferred past 0.17 s. steer_status' own Off cue (E3) has no such guard, so one
+  deferred more than 0.95 s behind a silent alert after the chime could chime twice; AolCues judges whether a sound was
+  up on selfdrived's fall frame, AxisAlerts on soundd's tick up to about 50 ms later (the safety judge's nits; both need
+  a cue deferred past 0.9 s, which no logged cue was).
+- The TI pause needs the hands pressed on the step before the TI's handover (steerOverride or steeringPressed): an
+  abrupt push with no lighter hands first still resets the latch at the onset, with the chime (fails safe; 0 of the 8
+  logged onsets). The judge's closed loop pins the axis' fault reason to "none", so how soft-disable events
+  (commIssue, selfdrivedLagging, steerTempUnavailable) meet the pause was not judged there; torque is unaffected (no
+  lateral under steerFaultTemporary).
+- Engaging during a TI fault in the band (5f 14:46:39.65-41.45 replayed): the engage chime cut to 0.20 s, a stale
+  "Temporarily Unavailable" beep (pre-existing), then "Steering Resumed" 1.6 s later: two beeps in 1.6 s, harmless.
+- Unpinned by a test (the measurement judge's mutants): the startup arm's CANCEL-held term (since zr) and 52a6e9e01's
+  "latched" restriction of the TI pause (cost only); the steerFaultTemporary term of the arm repeats readiness.
 - The replays are open loop (the logged wire follows the device's own build), so the latch's later "native_reset" in
   54--15 and 5a--5 are the logged wire's, and steering after the TI's return is shown by the closed-loop tests
   (lateral active again 30-70 ms after the return) and the device's own 5f--3 14:46:03.654 (32 ms after a TI fault).
@@ -264,12 +357,26 @@ warning that steering is reduced or gone. Numbers are the logged starts and wind
   write the request first and the pending boot grant is then lost silently), and card would have to subscribe to
   deviceMotion too, or a false hold past 3 m/s ends the drive's steering-only silently. With a 3 m/s release it costs at
   most a few seconds on a false hold. Ask for it after a drive on a hill shows the need.
-- **R only, or R or N** for the rolling-back flag: built R or N (an N roll-back shifted to D is caught; a rolling
-  D -> N -> D forward is held to the next stop).
+- **R only, or R and N at a standstill** for the rolling-back flag: built R at any speed and N at a standstill
+  (8d905de72; the judges' blocker removed N at any speed, which held a rolling D -> N -> D silently to the next stop).
+  R only would also free the one case still held (a stop in N, a forward roll in N, D while rolling: held to the next
+  stop, silent, never logged) and lose an N roll-back after a stop in N (never logged).
+- **A debounce on the flag's clear** (the safety judge's optional hardening): about 10 standstill frames in D before
+  the flag clears, against a lone ENGINE_DATA zero frame in the middle of a roll-back (none in 638 rlogs). It would cost
+  nothing on the logs (the shortest standstill in D before the car rolled forward after R was 300 ms, on 28 pull-aways,
+  `logs/tools/zq-fix/d_standstill_after_r.txt`), but a D standstill shorter than it before a pull-away would hold
+  steering-only silently to the next stop. Not built.
+- **The startup arm waiting for light hands** (the safety judge, optional): below about 25-30 TI units at the arm, so a
+  hard push right after it cannot use up the boot grant (all 8 logged DRIVER_OVERs rose through 20-48 units first). It
+  delays lot arms while you turn the wheel, against "Start at first roll, any angle"; not built.
 - **The dash's steer-required at a band crossing inside a TI episode** (5f--3 14:45:56.12 lost today's one beep and its
   dash frames; now silent text).
 - **The strong TI warning for a fault that began at a stop**: count the gate's hold as recent steering (as AolCues does),
-  so the warning comes at the pull-away.
+  so the warning comes at the pull-away (the real-world judge: worth taking).
+- **After P** (the real-world judge's recommended first follow-up): with the quick start a P stop after the first beep
+  costs the rest of the drive (3f 12-10, 150 s). An Off cue with the chime at the first D after the latch dropped in P
+  with MAIN on (AolCues, TI_RE only) would say "cycle MAIN"; the host cannot restore steering itself (the panda's boot
+  grant is used). Or keep the latch through P (Dom's AOL rule).
 - From the zero-speed build's list (next section): F1 is dropped (the owner's choice); "the startup arm's door and belt"
   is Q3, "rolling back after R" is Q2, "a distinct sound for Off" is Q8; the rest stand (the crawl yield's strength, a
   speed-scaled ceiling, after P, F3's chain, a hold for the rolling shift, firmware).
@@ -277,15 +384,19 @@ warning that steering is reduced or gone. Numbers are the logged starts and wind
 **First drive (in this order; the screen off: listen).**
 1. A street start: power on, wait about 15 s, D, release the brake with the gas up: the beep and steering within about
    a quarter second of rolling. With the gas held from the start the beep comes as you lift off.
-2. A lot start backing out: R, back up, stop fully, D, roll: the beep and steering at the first forward roll at any wheel
-   angle; note any push against your turn. Once, R -> D while still rolling back slowly: nothing until the car has
-   stopped in D, then steering forward.
+2. A lot start backing out: R, back up, stop fully, D, roll with neither pedal pressed: the beep and steering at the
+   first forward roll at any wheel angle (with the gas held: at the lift-off); note any push against your turn and hold
+   the wheel firmly (a light grip lets it turn the wheel). Once, R -> D while still rolling back slowly: nothing until
+   the car has stopped in D, then steering forward.
 3. Start once with the belt unlatched: nothing; latch it while rolling in D: the beep and steering together.
-4. Parking at full lock, push hard against the wheel: no sound; steering-only back by itself when you let go.
+4. Only after the drive's first beep: parking at full lock, push hard against the wheel: no sound; steering-only back by
+   itself when the TI is back (0.5-5 s), and it can then turn the wheel again: keep your hands on.
 5. Where safe, the MRCC switch (distance+ long press) with the gas held: steering continues.
 6. If steering-only ends by itself you hear a chime now (not a beep); MAIN off chimes as before.
 7. A TI fault below about 25 mph while it steers: the orange tone and the dash light for 2 s; take the wheel.
-8. In an empty place on a hill at walking pace: let it roll back in D after the hill hold: hold the wheel (not held).
+8. Optional, in an empty place on a hill at walking pace, hands on the wheel and the foot over the brake: let it roll
+   back in D after the hill hold. It is not held: it keeps steering backward until you brake (about 2 s with a slow
+   reaction in simulation).
 9. The zero-speed build's first-drive items 3, 4, 6, 7, 9 and 10 (next section) still apply. Logs after the drive:
    `logs/tools/zq/arm_sim_zq.py` on the new starts (first steering against the first no-pedal roll; refused arms;
    arms while rolling back: none expected), `logs/tools/zq-inv-holds/q5_driver_over.py` (overrides: no latch drop),
@@ -450,7 +561,8 @@ numbers are from the December drives replayed with this build's own code (17 rou
 D); 346cc9ab0 has caa35bfac's lateral-only rules, so "the December build" below is the deployed one.
 - **Drive start** (replaced by the quick start, previous section: now about 0.2 s after the first forward roll with no
   pedal, at any wheel angle). One "Steering Assist On" after 1 s of rolling in D with the wheel within 45 deg the whole second, once
-  the system is ready (12-16 s after power-on) and the Torque Interceptor is running (no steer fault), with neither pedal
+  the system is ready (about 13 s after power-on, and not while still in P) and the Torque Interceptor is running (no
+  steer fault), with neither pedal
   pressed at that moment, at any speed and hand torque (346cc9ab0 also waited for 10 mph and light hands). On the six
   logged drive starts (41, 45 and 55 backing out of a space) it comes at the same moment as on the deployed build,
   because something else set that moment there: the system becoming ready (41--0, 50--0) or the gas lift-off (45, 4f,
@@ -502,8 +614,8 @@ D); 346cc9ab0 has caa35bfac's lateral-only rules, so "the December build" below 
   the belt, never by P; card's real pipeline, `zr-judge-realworld/tests/test_zrjrw_main_press_exit.txt`, re-run in
   `zr-fix/main_press_exit_rerun.txt`). Press it again in D once shut and latched, and stay in D for half a second, or
   press it while moving. Shown in the panda simulation and card's tests only.
-- **Rolling backwards in D** (since the quick start, previous section: after R or N it is held until a stop in D; on a
-  hill it is not) (on a hill, or after R -> D while still rolling back) above about 0.5 mph counts as moving:
+- **Rolling backwards in D** (since the quick start, previous section: after R, or after a stop in N, it is held until a
+  stop in D; on a hill it is not) (on a hill, or after R -> D while still rolling back) above about 0.5 mph counts as moving:
   the car reports speed without a direction, so lateral-only can steer there and the startup arm can arm on it. The
   torque controller's gain at 1 m/s is 250, so the command can reach the 700 ceiling at 10 counts a frame: hold the wheel
   when rolling back. 346cc9ab0 never steered below 4.5 mph.
@@ -519,10 +631,11 @@ D); 346cc9ab0 has caa35bfac's lateral-only rules, so "the December build" below 
   Nothing is heard in N or R or at the next D; cycle MAIN in D. 346cc9ab0 requested nothing below about 4.5 mph, so
   it did not happen there.
 - **P drops the latch, as in 346cc9ab0.** Shifting into P (a drive-through window, waiting for someone) ends always-on
-  lateral: no cue in P, and after D again nothing steers and nothing is heard until MAIN is cycled in D (a press in P, R
-  or N is lost without a sound) or SET pressed. The startup chime does not come back (it is one per drive). Because the
-  first arm now comes in the lot after the first straight second, a P stop in the lot after it (waiting for a passenger)
-  leaves the whole drive without lateral-only, silently; 346cc9ab0's 10 mph arm usually came after such a stop. Not seen
+  lateral: AxisAlerts' chime at the shift (no cue), and after D again nothing steers and nothing is heard until MAIN is
+  cycled in D (a press in P, R or N is lost without a sound) or SET pressed. The startup chime does not come back (it is
+  one per drive). Because the first arm now comes in the lot after the first straight second (since the quick start,
+  previous section: at the first roll with no pedal), a P stop in the lot after it (waiting for a passenger) leaves the
+  whole drive without lateral-only, with only that chime at P; 346cc9ab0's 10 mph arm usually came after such a stop. Not seen
   with F1 in 21 December drives (without F1 once, 3f: the arm at 18:43:54.55, P at 18:44:01.85, 150 s in D unlatched;
   `zr-judge-realworld/park_after_arm.py`); route 40 shows it mid-drive on every build (P at 19:24:17, 81 s in D without
   lateral-only until an engagement). This is Dom's AOL rule, unchanged by this build; see the owner decisions.
@@ -921,7 +1034,7 @@ run in `logs/tools/zs-judge-*`, `[I]` inferred).
   the last stop that lasted at least 50 ms (the safety judge's judge-only prototypes: 500 ms chains at most 0.8 s with 15
   clean-drive resets on seeds 200-214, 1.5 s 1.6 s with 9; as built about 3 s with 4; bdce8bc75 95), or drop F3. Both its
   benefit and this cost exist only in the model (no flicker or short creep in 217 rlogs). Not built.
-- **Rolling back after R** (built in the quick start as Q2, R or N, previous section) (the safety judge, host only): after any gear other than D, `LateralOnlyGate` (and card's mirror
+- **Rolling back after R** (built in the quick start as Q2: R, or N at a standstill, previous section) (the safety judge, host only): after any gear other than D, `LateralOnlyGate` (and card's mirror
   `TiReLateralOnlyHold`) would withhold lateral-only until the first standstill in D or 2 m/s. Forward motion after R
   always starts from a standstill, so forward driving would lose nothing. Not built. The final real-world judge suggests
   it as the second follow-up: in 10 of the 46 logged stops the owner shifted into D while still rolling back, once
