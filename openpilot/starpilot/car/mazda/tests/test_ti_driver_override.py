@@ -9,8 +9,6 @@ as a lost transport: 5f--6 12-20 14:48:46.612 (D, 2.9 m/s, the brake held, 1.07 
 test_standstill_refusal.py (the real TransportPauseFeedback.observe, the Mazda native rejection and missing-grant
 observation as card.py runs them, selfdrived's axis every 10 ms, pandad's wire every 100 ms) plus card's disarming_fault
 on the step's events; the scenarios are logs/tools/zq-inv-holds/q5_closed_loop.py's."""
-from pathlib import Path
-
 import pytest
 from opendbc.car import gen_empty_fingerprint, structs
 from opendbc.car.mazda.interface import CarInterface
@@ -221,7 +219,47 @@ def test_the_relaxed_tail_of_the_override_is_silent_but_a_ti_fault_is_not():
   assert not hooks.ti_driver_override(fault.as_reader())
   assert not hooks.ti_driver_override(cs_of(2.9).as_reader())
   assert not MazdaSelfdrive(param0_cp(), NS(get_bool=lambda _: False)).ti_driver_override(over.as_reader())
-  # selfdrived skips its armed-AOL steerTempUnavailableSilent (and the WARNING type it appends) for it, nothing else
-  src = (Path(__file__).resolve().parents[5] / 'openpilot/selfdrive/selfdrived/selfdrived.py').read_text()
-  block = src[src.index('CS.steerFaultTemporary and not CS.steerFaultPermanent and (not CS.steeringPressed'):]
-  assert block.index('self.mazda_hooks.ti_driver_override(CS)') < block.index('self.events.add(EventName.steerTempUnavailableSilent)')
+
+
+def armed_aol_block():
+  """selfdrived.step's armed-AOL `if` (the one that adds steerTempUnavailableSilent and appends the WARNING type) as a
+  function of (self, CS, intent): its condition and body run as selfdrived runs them, not read as text"""
+  import ast
+  from openpilot.selfdrive.selfdrived.events import ET
+  from openpilot.starpilot.car.mazda.tests.test_selfdrive_wiring import _method, _run
+  step, _ = _method('step')
+  blocks = [node for node in ast.walk(step) if isinstance(node, ast.If) and 'intent.lateralArmed' in ast.unparse(node.test) and
+            any(ast.unparse(call) == 'self.events.add(EventName.steerTempUnavailableSilent)'
+                for call in ast.walk(node) if isinstance(call, ast.Call))]
+  assert len(blocks) == 1, len(blocks)
+  return _run([blocks[0]], ('self', 'CS', 'intent'), {'EventName': EventName, 'ET': ET})
+
+
+def test_selfdrived_skips_its_armed_aol_prompt_only_for_the_tis_own_handover():
+  # the TI's own handover (steerFaultTemporary, no TI fault: DRIVER_OVER or RAMP_DOWN) with an armed latch and relaxed
+  # hands: no "Steering Assist Temporarily Unavailable" prompt and no WARNING type (5f--6 14:48:47.60, 54--15 12:35:53.55);
+  # a TI fault (carFaultedNonCritical), param 0, every other car and the latch down behave as before
+  from types import SimpleNamespace as NS
+  from openpilot.selfdrive.selfdrived.events import ET
+  from openpilot.starpilot.car.mazda.selfdrive_hooks import MazdaSelfdrive
+  block = armed_aol_block()
+
+  def run(cp, hooks, *, ti_fault=False, armed=True, **fields):
+    drive = NS(aol_replay=True, CP=cp, mazda_hooks=hooks, events=Events(),
+               state_machine=NS(current_alert_types=[ET.PERMANENT]))
+    cs = cs_of(2.9, **{**RELAXED, **fields})
+    cs.carFaultedNonCritical = ti_fault
+    block(drive, cs.as_reader(), NS(lateralArmed=armed))
+    added = EventName.steerTempUnavailableSilent in drive.events.names
+    assert added is (ET.WARNING in drive.state_machine.current_alert_types)
+    return added
+  params = NS(get_bool=lambda _: False)
+  ti, p0 = ti_re_cp(), param0_cp()
+  ti_hooks, p0_hooks = MazdaSelfdrive(ti, params), MazdaSelfdrive(p0, params)
+  assert not run(ti, ti_hooks)                         # the driver's own push on the TI car: silent
+  assert run(ti, ti_hooks, ti_fault=True)              # a TI fault keeps it (under steer_status' warning)
+  assert run(p0, p0_hooks)                             # the stock GEN1 has no TI: as before
+  assert run(ti, None)                                 # no Mazda hooks (another brand's selfdrived): as before
+  assert not run(ti, ti_hooks, ti_fault=True, armed=False)
+  assert not run(ti, ti_hooks, ti_fault=True, steeringPressed=True)  # hands on the wheel: Dom's override policy
+  assert not run(ti, ti_hooks, ti_fault=True, steerFaultPermanent=True)
