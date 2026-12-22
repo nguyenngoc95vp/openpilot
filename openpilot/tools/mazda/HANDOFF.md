@@ -397,7 +397,9 @@ logged starts and windows replayed with this build's code (`[inferred]` where op
 8. Optional, in an empty place on a hill at walking pace, hands on the wheel and the foot over the brake: let it roll
    back in D after the hill hold. It is not held: it keeps steering backward until you brake (about 2 s with a slow
    reaction in simulation).
-9. The zero-speed build's first-drive items 3, 4, 6, 7, 9 and 10 (next section) still apply. Logs after the drive:
+9. The zero-speed build's first-drive items 3, 4, 6, 7, 9 and 10 (next section) still apply, with this build's sounds:
+   P chimes at the shift, and the camera's "Steering Assist Off" (item 10) chimes where that list says it sounds like
+   On. Logs after the drive:
    `logs/tools/zq/arm_sim_zq.py` on the new starts (first steering against the first no-pedal roll; refused arms;
    arms while rolling back: none expected), `logs/tools/zq-inv-holds/q5_driver_over.py` (overrides: no latch drop),
    `q6_cruise_drops.py` (cruise drops with the gas: no latch drop), `q8_off_cues.py` (Off cues and their sound).
