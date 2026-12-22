@@ -88,6 +88,120 @@ verify.py pandad                           # prints the on-device pandad build s
   changes what the car is queried for at fingerprinting, which AOL depends on, so that needs a drive).
 
 
+## Radar emulation stops: one start after openpilot's go, no roll and second stop (2026-12-21, branch `sp7-stop-roll`)
+
+The owner's report (2026-12-21): "when i come to a stop with raidar emulaton running (open pilot tells car to stop) the
+car will roll for a second when i thinks it should go but about a foot later then come to a stop again". Built on the
+quick start (e2544c67d, the next section) and pushed together with it (the owner: "push both together"). One commit,
+26a2eec7f: the GEN1 radar emulation stop-and-go block of `opendbc/car/mazda/carcontroller.py` and its tests. Outputs
+under `logs/tools/`: `stoproll/` (the extraction and scan tools), `stoproll-verify-code`, `stoproll-verify-logs`,
+`stoproll-design` (with the open-loop replay), `stoproll-judge-safety`, `stoproll-judge-realworld`, `stoproll-fix` (the
+fix round) and `stoproll-final`. This is the port's "stop-and-go feel ... needs the car" item (the StarPilot 7 branch
+section, upstream conventions).
+
+**The cause: the port lost StarPilot 6's standstill release.**
+- openpilot 0.11's LongControl has no starting state: at a standstill it stays 'stopping' until ENGINE_DATA reads motion
+  (above 0.1 km/h, about 0.27 m/s at the wheels), because this car's carState sets cruiseState.standstill = standstill
+  and create_extension() returns None (TakeoffStart needs the cruise standstill bit clear). 'starting' appears 0 times
+  in the 3.31 M logged carState rows.
+- The release was written for StarPilot 6, whose `_stop_release_ready` moved stopping -> starting after 0.35 s of
+  aTarget above 0.15 (at once with a lead) and then sent startAccel 1.2. Ported unchanged, its planner release needs
+  `resume and not stopping`, which never happens at such a stop. Only the virtual RES released the car's hold, and only
+  after 6 s (HOLD_REQUEST_FRAMES), for 0.5 s at ACCEL_CMD 0 (RESUME_RELEASE_FRAMES); then the hold brake (-1024 raw) and
+  the STOPPING bits came back while the plan still said go. CC.cruiseControl.resume follows a single 50 ms plan cycle.
+- The car's auto hold (EPB HOLD_STATE 3, about 3 s into every stop) lets go anyway (3 -> 5 at +0.06 s, 5 -> 2 at about
+  +0.7 s) and the reverted standstill command does not hold the car (0 of 6): it creeps at +0.4..+0.8 m/s^2. Below
+  1 m/s the stop latch's near-stop clamp (about -780..-940 raw with the STOPPING bits; -2000 while the plan still says
+  stop) brakes it to a near-stop 0.6-1.1 m on while openpilot asks for +0.4..+1.4. At ENGINE_DATA's next zero the long
+  state is 'pid', the release holds and passes max(accel, 0) unshaped: the planner's standstill target (+3.5 with
+  FasterLeadTakeoff) goes out as +2000 raw for 0.3-0.7 s, often with the wheels still turning. That is the lurch.
+- In the logs (18 emulation stops, 12 on this code: routes 54-60): 3 re-rolls with no pedal (54 12-18 12:25:16,
+  0.59 m; 54 12:27:56, 0.68 m; 57 12-19 12:26:17, 1.06 m), 2 creeps against the clamp ended by the driver's gas
+  (54 12:29:59 with no lead, 54 12:32:31) and 7 driver's gas at a standstill, one of them after 0.93 s of go that the
+  6 s gate held (55 12-18 19:48:57.9). No stop left cleanly on its own. test_stop_and_go.py passed because it models
+  StarPilot 6's 'starting' and 1.2.
+
+**The fix.**
+- **A sustained go** (`RESUME_SUSTAIN_FRAMES`, 0.5 s): a virtual RES, and so the release, needs
+  CC.cruiseControl.resume held 0.5 s at a standstill. A shorter go changes nothing on the bus. The longest logged false
+  go is 0.35 s (54 12:31:52.65; 0b 11-25 11:06:01.35); real departures held the go 1 s and more.
+- **At any stop length**: the 6 s gate (`hold_latched_ready`) on the virtual release is gone.
+- **A departure stands until the car moves**: a release made at a standstill re-arms its window every cycle while
+  openpilot still asks to go (resume, or a long state other than 'stopping' in a crawl that reads standstill again).
+  The hold comes back only after 0.5 s without a go, or with the hazards on.
+- **Moving**: openpilot's own command without the near-stop clamp, capped at `RADAR_EMULATION_START_ACCEL` (1.2 m/s^2,
+  StarPilot 6's startAccel) until 1 m/s (`start_capped`, kept whatever ends the departure). openpilot's 'stopping' in a
+  moving departure is acted on after `DEPARTURE_STOP_FRAMES` (0.25 s). Stale rows never count: with resume set, or with
+  a positive command (LongControl's stopping output is never positive for this car). Card reuses a late carControl on
+  21% of long-active cycles (routes 54-61), and controlsd publishes the previous long state without faster takeoffs.
+- **A retry** (`DEPARTURE_UNLATCH_RETRY_FRAMES`, 1.5 s): a standing departure whose wheels have not turned
+  (vEgo < 0.05) with HOLD_STATE 3 (`CS.auto_hold_active`) sends the RESUME_UNLATCHING pulse again, for a release that
+  comes about when the car's hold engages (never logged). Carlog `mazdaEmulationUnlatchRetry`.
+- **The window's last cycle**: `release_hold_requested` uses this cycle's window. That removes the one frame of hold
+  brake without the stop bits at the end of every release, and an uncapped +2000 when a stop ended a departure.
+- **Carlog `mazdaEmulationStandstillGo`** at the end of every go at a standstill: `frames` (10 ms cycles), `released`,
+  `moved`, `gas`. It measures the 0.5 s sustain's margin on the next drives.
+- Unchanged: the wheel's RES (at once; it now stays released while openpilot also says go), the hazards (no RES and no
+  release), the gas and override, pcm_cruise's KEEPALIVE/STANDBY, MrccSwitch, the latched and passive CRZ_CTRL profiles,
+  the approach clamp (byte-identical on every logged approach) and the panda (no new message; ACCEL_CMD within +-2000,
+  at most +1200 below 1 m/s). CPU: the block reads each CarState/CarControl field once, 57-62 us per cycle against
+  67-75 us for e2544c67d (PC bench, `stoproll-fix/bench_fix.txt`).
+
+**Checks.** Both verifiers confirmed the diagnosis. The safety judge's blocker (a late carControl at the first motion
+ended the departure with an uncapped +2000, or with 4 or more stale cycles re-rolled the car through the clamp) and
+every concern of both judges were fixed in the fix round; the final judge approved with no blockers. Tests:
+test_stop_and_go_sp7.py (SP7's own LongControl against a car model calibrated on the logged re-rolls, 101 cases in two
+configurations: the owner's TI_RE param 265 with always-on lateral 32 and the logged tuning, and a plain one),
+test_stop_and_go_bus.py (real CarState from CAN, the param-265 panda, the hybrid layer), test_stop_and_go.py (the
+hold-return assertion counts from the last go). With e2544c67d's controller 203 of the cases fail
+(`stoproll-fix/tests_discrimination.txt`). verify.py groups opendbc-mazda, starpilot-mazda, car-interfaces and
+car-interfaces-openpilot pass. The open-loop replay of all 21 logged standstill rises
+(`stoproll-fix/replay_report_fix.txt`): no release on the one-cycle gos, one release after a sustained go that stays
+until the car moves, at most +1200 below 1 m/s (e2544c67d: +2000).
+
+**What the driver notices (stops in Experimental Mode; nothing changes while driving).**
+- openpilot's go has to last half a second before the brake lets off. Once it does, it stays off until the car is
+  moving: one start, no second stop, no lurch.
+- A start: the car creeps off about 1.4 s after openpilot settles on going, as if you had lifted off the brake;
+  openpilot's push comes about a second later and stays moderate until about 2 mph, reached about 3 s after the go.
+  About half a second slower and softer than StarPilot 6. The gas is always fine.
+- Short stops: the car leaves by itself, as on StarPilot 6 (not yet driven on this build).
+- A momentary stop from openpilot while pulling away (under about 2 mph) no longer brakes the car to a halt. A real
+  stop there is braked a quarter second later: 4-7 in further on, 10-25 in after several momentary stops in a row.
+- If the car's hold misses the release, it tries again every 1.5 s.
+- A go of more than half a second that openpilot takes back before the car moves still rolls about 2 ft and stops,
+  without the lurch. Hazards switched on just after a release: the same, about 1.3 ft.
+- Hazards on at a stop keep the car held until the gas or RES; switched off while openpilot already wants to go, the
+  car lets go at once.
+- RES on the wheel lets go at once. If openpilot wants to stay stopped, the brake comes back half a second after the
+  button is let go, and the car may roll a little and stop, as before.
+- Don't switch Experimental Mode off at a red light: the car stays on radar emulation until it moves, but the planner
+  leaves e2e, so with no car ahead it may move off after half a second.
+- Uphill stops are untested (every logged emulation stop is within about 3% grade): the release puts no brake on, so
+  watch for a brief roll back (ENGINE_DATA's speed is unsigned).
+
+**Limits.** The sustain's margin is about 3 plan cycles over the longest logged false go. Never driven: releases before
+6 s and near the car's hold engaging at about 3 s, the retry pulse, a release standing longer than 0.5 s, the cap's end
+at 1 m/s (a step of up to about 0.35 m/s^2 for the logged targets). The 0.25 s tolerance restarts after each one-cycle
+go, so a planner hovering at its stop threshold while crawling behind a lead keeps openpilot's own commands instead of
+the Mazda near-stop braking (harmless in the lead-aware models). Not handled: a carControl stale for 49 or more cycles
+at the first motion (one -2000 frame without the stop bits when the window ends: a brake).
+
+**Follow-ups.** A carlog event when a moving departure tolerates a stop (its length, the speed, whether it latched: the
+final judge); the sustain revisited with the go-length log; faster starts (a small positive standing command once the
+car's hold has let go, or a shorter sustain with a confident departing lead); an uphill backstop.
+
+**First drive (Experimental Mode stops).**
+1. Behind a car that creeps off slowly at a stop: one start, no roll and second stop, no lurch.
+2. Stop-and-go traffic with 2-4 s stops: the car leaves by itself each time. If it sits still more than about 3 s
+   while the car ahead pulls away, press the gas and note the time.
+3. A green light with no car ahead.
+4. An uphill stop, if there is one: watch for a brief roll back.
+Logs after the drive: the carlog lines `mazdaEmulationStandstillGo` and `mazdaEmulationUnlatchRetry`;
+`logs/tools/stoproll/stop_extract.py` on the new rlogs, then `stop_scan.py` and `stop_table.py` (re-rolls: none
+expected).
+
+
 ## The quick start: steering from the first roll, no steering rolling back, and the drive review's fixes (2026-12-21, branch `sp7-zero-speed-q`)
 
 The owner's ask (2026-12-21): "i want the zero speed to start up much sooner almost right away like if the brake is not
