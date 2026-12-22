@@ -47,29 +47,34 @@ def stock_qualified(cp, *, marked_only=False):
 TI_RE_LAT_ONLY_RESUME_MPS = 3.0  # about 7 mph
 
 DRIVE = structs.CarState.GearShifter.drive
+REVERSE, NEUTRAL = structs.CarState.GearShifter.reverse, structs.CarState.GearShifter.neutral
 # The wheel speeds and ENGINE_DATA have no sign, so a car shifted into D while it still rolls back counts as moving: the
 # owner's R -> N -> D at a drive start (55--0 12-18 19:44:46.2 at 0.67 m/s; 22 such rolls in the rlogs, 19 at drive
 # starts, 0.19-1.08 s at 0.29-1.22 m/s). Every one of them passed an ENGINE_DATA standstill in D (0.31-1.51 s) before
 # rolling forward, and vEgo never reached 0 there, so carState.standstill in D is what ends one.
-TI_RE_REVERSING_GEARS = (structs.CarState.GearShifter.reverse, structs.CarState.GearShifter.neutral)
 
 
 def after_reverse(held: bool, gear, state) -> bool:
-  """Rolling back in D after R or N: set by a carState in R or N, cleared by a carState in D at a standstill
-  (carState.standstill, ENGINE_DATA: the panda's own vehicle_moving), unchanged by P, an unknown gear and motion in D.
-  The TI_RE car's lateral-only gate (selfdrive_hooks.LateralOnlyGate), card's copy of it (TiReLateralOnlyHold) and the
-  startup arm (stock_intent._ti_re_startup) withhold while it holds. Replayed on carState (logs/tools/zq-inv-rollback,
+  """Rolling back in D after R, or after a standstill in N: set by a carState in R, or in N at a standstill
+  (carState.standstill), cleared by a carState in D at a standstill (carState.standstill, ENGINE_DATA: the panda's own
+  vehicle_moving), unchanged by P, an unknown gear, motion in N and motion in D. N sets it only at a standstill: a
+  roll-back in N begins at rest in N or comes from R (one carried over from a roll-back in D is the hill roll-back,
+  which nothing holds), while a shift D -> N -> D made rolling forward must not hold steering-only until the next stop,
+  at any speed and with no sound (the latch stays armed). The TI_RE car's lateral-only gate
+  (selfdrive_hooks.LateralOnlyGate), card's copy of it (TiReLateralOnlyHold) and the startup arm
+  (stock_intent._ti_re_startup) withhold while it holds. Replayed on carState (logs/tools/zq-inv-rollback,
   gear_rule.txt): 1503 of 1503 steps rolling back after R held, none of 441,332 steps moving in D otherwise, none of 155
-  forward starts delayed. `gear` is state.gearShifter, read once by the caller; standstill is read only while it holds."""
+  forward starts delayed. `gear` is state.gearShifter, read once by the caller; standstill is read only in N and while
+  it holds."""
   if gear == DRIVE:
     return held and not state.standstill
-  return held or gear in TI_RE_REVERSING_GEARS
+  return held or gear == REVERSE or (gear == NEUTRAL and bool(state.standstill))
 
 
 class TiReLateralOnlyHold:
   """Card's copy of selfdrived's lateral-only pause (selfdrive_hooks.LateralOnlyGate), from the same car state: True at a
-  standstill, in a gear other than D, with a door open or the driver's belt unlatched, and in D after R or N until a
-  standstill in D (after_reverse: rolling back).
+  standstill, in a gear other than D, with a door open or the driver's belt unlatched, and in D after R or a standstill
+  in N until a standstill in D (after_reverse: rolling back).
 
   While selfdrived holds the output back it requests no lateral, so the panda grants none, and card must not count that
   as a missing grant (native_observation): card.py passes this as one term of the restricted argument of the Mazda native
@@ -79,7 +84,7 @@ class TiReLateralOnlyHold:
   latch."""
   def __init__(self):
     self.paused = True
-    self.after_reverse = False  # rolling back in D after R or N (after_reverse); the startup arm reads it too
+    self.after_reverse = False  # rolling back in D after R or a stop in N (after_reverse); the startup arm reads it too
 
   def update(self, state) -> bool:
     gear = state.gearShifter

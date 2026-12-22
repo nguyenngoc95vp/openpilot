@@ -1,6 +1,7 @@
-"""Rolling back in D after R or N (stock_aol.after_reverse): the TI + radar emulation car's lateral-only gate
+"""Rolling back in D after R or a stop in N (stock_aol.after_reverse): the TI + radar emulation car's lateral-only gate
 (selfdrive_hooks.LateralOnlyGate), card's copy of it (stock_aol.TiReLateralOnlyHold) and the startup arm
-(stock_intent._ti_re_startup) withhold from a carState in R or N until a carState in D at a standstill.
+(stock_intent._ti_re_startup) withhold from a carState in R, or in N at a standstill, until a carState in D at a
+standstill. A shift through N made while rolling forward sets nothing.
 
 The wheel speeds and ENGINE_DATA have no sign, so the owner's R -> N -> D while still rolling back read as moving in D:
 55--0 12-18 19:44:46.140, 0.81 m/s for 0.78 s, then 0.30 s of ENGINE_DATA standstill, then forward; 22 such rolls in
@@ -37,7 +38,10 @@ def test_the_rule():
   held = False
   for gear, v, expect in ((d, 1., False), (r, 1., True), (d, 0.8, True), (n, 0.8, True), (d, 0.5, True), (p, 0., True),
                           (unknown, 0.5, True), (d, 0., False), (d, 0.3, False), (n, 0., True), (d, 0., False),
-                          (p, 0., False), (d, 0.4, False), (unknown, 0., False)):
+                          (p, 0., False), (d, 0.4, False), (unknown, 0., False),
+                          # N while rolling sets nothing (a shift through N made rolling forward); at a standstill it does
+                          (n, 1.5, False), (d, 1.5, False), (n, 30., False), (d, 30., False), (n, 0., True),
+                          (n, 0.4, True), (d, 0.4, True), (d, 0., False)):
     reader = state(v, gear).as_reader()
     held = after_reverse(held, reader.gearShifter, reader)
     assert held is expect, (gear, v)
@@ -92,15 +96,53 @@ def test_ordinary_starts_are_not_held(shape):
   assert not hold.update(state(0.3).as_reader()) and not hold.after_reverse
 
 
-def test_a_rolling_d_n_d_shift_is_held_until_the_next_standstill():
-  # the price of taking N too: a rolling D -> N -> D forward is withheld until the next stop (fail-safe)
-  gate = LateralOnlyGate()
+@pytest.mark.parametrize('v', (0.5, 2.0, 8.0, 30.0))
+def test_a_rolling_d_n_d_shift_is_not_held(v):
+  # the lever bumped into N and back while rolling forward, at a creep or on the highway: steering-only is withheld in N
+  # only (outside D) and back from the first D frame, in the gate, card's copy and selfdrived's request alike, as in the
+  # zero-speed build. Holding it to the next stop would lose steering-only silently: the latch stays armed, no Off cue
+  # (the safety judge's blocker: 0 torque frames in the 60 s after the shift at 2-30 m/s, logs/tools/zq-judge-safety)
+  cp = ti_re_cp()
+  gate, hold = LateralOnlyGate(), TiReLateralOnlyHold()
+  sd = selfdrived(cp, MazdaSelfdrive(cp, NS(get_bool=lambda _: False)))
   now = 10_000 * MS
-  for gear, v, paused in (('drive', 2.0, False), ('neutral', 1.8, True), ('drive', 1.7, True), ('drive', 5.0, True),
-                          ('drive', 0., True), ('drive', 0.3, False)):
+  for gear, n, paused in (('drive', 50, False), ('neutral', 30, True), ('drive', 6000, False)):  # 60 s in D after it
+    for i in range(n):
+      now += 10 * MS
+      cs = state(v, gear)
+      reader = cs.as_reader()
+      assert gate.update(reader, active=False, armed=True, now_ns=now) is paused, (gear, i)
+      assert hold.update(reader) is paused and not gate.after_reverse and not hold.after_reverse, (gear, i)
+      if i < 3 or i == n - 1:
+        assert decide(sd, cs, now).desired_lateral is not paused, (gear, i)
+  # the startup arm is not held either: with the gas held through the shift it arms at the lift-off, still rolling
+  card = Card()
+  for gear, seconds in (('drive', 1.0), ('neutral', 0.3), ('drive', 1.0)):
+    card.run(state(v, gear, gasPressed=True), seconds)
+  assert card.arms == [] and not card.intent.lateral_only_hold.after_reverse
+  assert card.step(state(v)) and len(card.arms) == 1
+
+
+def test_a_roll_back_in_n_from_a_stop_is_held_until_the_standstill_in_d():
+  # a stop in D, N at the standstill, the car rolls back in N (a slope), D while it still rolls back: withheld until the
+  # standstill in D, then from the first forward roll, as after R
+  gate, hold = LateralOnlyGate(), TiReLateralOnlyHold()
+  now = 10_000 * MS
+  shape = ([(state(2.0), False)] * 20 + [(state(0.), True)] * 30 + [(state(0., 'neutral'), True)] * 30 +
+           [(state(0.6, 'neutral'), True)] * 40 + [(state(0.7), True)] * 50 + [(state(0., wheels=0.1), True)] * 30 +
+           [(state(0.3), False), (state(0.6), False)])
+  for i, (cs, paused) in enumerate(shape):
     now += 10 * MS
-    assert gate.update(state(v, gear).as_reader(), active=False, armed=True, now_ns=now) is paused, (gear, v)
-  assert gate.after_reverse is False
+    reader = cs.as_reader()
+    assert gate.update(reader, active=False, armed=True, now_ns=now) is paused, i
+    assert hold.update(reader) is paused and gate.after_reverse == hold.after_reverse, i
+  # the price, as before for N: a stop in N, then rolling FORWARD in N (downhill, a car wash's conveyor) and D while
+  # still rolling is held the same way until the next standstill in D (silent, no torque; never logged)
+  gate = LateralOnlyGate()
+  for cs, paused in ((state(0., 'neutral'), True), (state(1.5, 'neutral'), True), (state(1.6), True), (state(5.0), True),
+                     (state(0.), True), (state(0.3), False)):
+    now += 10 * MS
+    assert gate.update(cs.as_reader(), active=False, armed=True, now_ns=now) is paused
 
 
 def test_card_copy_holds_the_same_frames_as_the_gate():

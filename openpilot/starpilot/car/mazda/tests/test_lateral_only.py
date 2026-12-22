@@ -99,12 +99,13 @@ def test_gate_withholds_only_at_a_standstill_outside_d_or_with_a_door_or_the_bel
   for blocker in ({'doorOpen': True}, {'seatbeltUnlatched': True}):
     assert gated(gate, 10., **blocker) and gated(gate, 0.3, **blocker)
     assert not gated(gate, 0.3)
-  for gear in ('reverse', 'park', 'neutral'):
-    cs = driving(1.0)
+  for gear, v in (('reverse', 1.0), ('park', 1.0), ('neutral', 1.0), ('neutral', 0.)):
+    cs = driving(v, standstill=v == 0.)
     cs.gearShifter = gear
     assert gate.update(cs.as_reader(), active=False, armed=True)
-    # after R or N, D while still rolling counts as rolling back until a standstill in D (test_rolling_back.py)
-    assert gated(gate, 0.3) is (gear != 'park')
+    # after R or a standstill in N, D while still rolling counts as rolling back until a standstill in D; a shift
+    # through N made while rolling does not (test_rolling_back.py)
+    assert gated(gate, 0.3) is (gear == 'reverse' or gear == 'neutral' and v == 0.)
     assert gated(gate, 0.) and not gated(gate, 0.3)
   # engaged steering is never gated, at a standstill neither; `paused` (AolCues' held) is the disengaged answer
   assert not gated(gate, 0., active=True) and gate.paused
@@ -346,15 +347,17 @@ def test_card_hold_is_ti_re_only_and_never_while_engaged():
     return cs
   # every case of the gate's pause (selfdrive_hooks.LateralOnlyGate), the ones while moving included: the hold mirrors
   # them all, though with valid CAN temporary_restriction covers the belt and the gear as well
+  stopped_in_n = driving(0., standstill=True)
+  stopped_in_n.gearShifter = 'neutral'
   paused = {'standstill': driving(0., standstill=True), 'door': driving(5.0, doorOpen=True),
             'belt': driving(5.0, seatbeltUnlatched=True), 'reverse': moving_in('reverse'), 'neutral': moving_in('neutral'),
-            'park': moving_in('park')}
+            'neutral_stopped': stopped_in_n, 'park': moving_in('park')}
   for cp, engaged, held in ((ti_re_cp(), False, True), (ti_re_cp(), True, False), (stock_cp(), False, False)):
     intent = MazdaStockCardIntent(cp, Settings(True, 0., 0, 0, (0, 0, 0), (0, 0, 0)))
     for i, (case, cs) in enumerate(paused.items()):
       intent.update(cs.as_reader(), now_ns=10_000_000 * (i + 1), standard_enabled=engaged)
       assert intent.lateral_only_held is held, (cp.safetyConfigs[0].safetyParam, engaged, case)
-      if case in ('reverse', 'neutral'):  # D while still rolling after R or N: rolling back until a standstill in D
+      if case in ('reverse', 'neutral_stopped'):  # D still rolling after R or a stop in N: rolling back to a D stop
         intent.update(driving(0.3).as_reader(), now_ns=10_000_000 * (i + 1) + 2_000_000, standard_enabled=engaged)
         assert intent.lateral_only_held is held, case
         intent.update(driving(0., standstill=True).as_reader(), now_ns=10_000_000 * (i + 1) + 4_000_000,

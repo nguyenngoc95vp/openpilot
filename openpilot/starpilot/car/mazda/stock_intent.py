@@ -9,7 +9,7 @@ from openpilot.starpilot.aol.intent import AolCardIntent, AOL_TOGGLE, ButtonType
 # 06:25:27.9). They do not use up the arm; it waits for readiness (startup_native_ready) and requests lateral once.
 # The panda decides with its own one boot grant (mazda_stock_aol.h: moving, D, no brake, no gas, a fresh host request,
 # acknowledged by a later one). So the arm comes on the first frame moving in D (the panda's own vehicle_moving,
-# carState.standstill false) and not rolling back after R or N (stock_aol.after_reverse) with no pedal pressed, at any
+# carState.standstill false) and not rolling back after R or a stop in N (stock_aol.after_reverse) with no pedal, at any
 # speed, wheel angle and hand torque: steering 0.13-0.22 s after the first forward frame with neither pedal
 # (logs/tools/zq-inv-arm, the chain model validated against the device). No debounce: no moving run at the drive starts
 # lasted under 310 ms, card and the panda read the same ENGINE_DATA frame at the same 0.1 km/h, and every 50-100 ms of
@@ -236,14 +236,14 @@ class MazdaStockCardIntent(AolCardIntent):
 
   def _ti_re_startup(self, state, *, healthy, available, now_ns, fault_active) -> None:
     """TI_RE startup arm (the quick start), after the base update: arm on the first frame where every startup condition
-    holds (readiness, no fault, D, moving and not rolling back after R or N, no steer fault, CANCEL not held, the doors
-    shut and the driver's belt latched) with no pedal pressed: BRAKE_ON, the PEDALS early brake switch and the gas all
-    released, as the panda's boot grant needs. The doors and the belt: selfdrived's gate withholds lateral-only output
-    with either, so an arm there would request nothing; waiting keeps the first "Steering Assist On" and the steering
-    together (on 61--0 the belt stayed unlatched the whole drive and the deployed arm at 08:18:05.628 got no grant).
-    Re-arm (at most TI_RE_STARTUP_RETRIES times, TI_RE_STARTUP_RETRY_GAP_NS apart) when the panda refused the arm before
-    it ever granted, because its boot grant survives a refusal (a pedal pressed before its first PEDALS frame after the
-    request)."""
+    holds (readiness, no fault, D, moving and not rolling back after R or a stop in N, no steer fault, CANCEL not held,
+    the doors shut and the driver's belt latched) with no pedal pressed: BRAKE_ON, the PEDALS early brake switch and the
+    gas all released, as the panda's boot grant needs. The doors and the belt: selfdrived's gate withholds lateral-only
+    output with either, so an arm there would request nothing; waiting keeps the first "Steering Assist On" and the
+    steering together (on 61--0 the belt stayed unlatched the whole drive and the deployed arm at 08:18:05.628 got no
+    grant). Re-arm (at most TI_RE_STARTUP_RETRIES times, TI_RE_STARTUP_RETRY_GAP_NS apart) when the panda refused the
+    arm before it ever granted, because its boot grant survives a refusal (a pedal pressed before its first PEDALS frame
+    after the request)."""
     recorded = self.latch_clear_count != self.startup_clear_count
     self.startup_clear_count = self.latch_clear_count
     if self.startup_latched and not self.allowed_latch:
