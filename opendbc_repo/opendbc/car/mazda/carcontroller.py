@@ -28,6 +28,12 @@ LongCtrlState = structs.CarControl.Actuators.LongControlState
 # radar emulation stop-and-go: the car counts as starting below this speed (CarParams.vEgoStarting on StarPilot 6; openpilot 0.11
 # deprecated that field, so the value lives here)
 RADAR_EMULATION_V_EGO_STARTING = 0.15
+# The ceiling on what goes out from openpilot's release at a standstill until the car is under way (NEAR_STOP_ENTRY_SPEED):
+# StarPilot 6's startAccel (interface.py still sets the deprecated CarParams field). On openpilot 0.11 the long state stays
+# 'stopping' until the car moves, so the command there is idle creep (0). The planner's standstill target (+3.5 with
+# faster lead takeoffs) comes through on the first moving cycle (route 00000057 12:26:17.50-17.55) and while a crawl
+# still reads standstill (00000054 12:25:17.8 and 12:27:58.2, 00000057 12:26:19.6: +2000 raw for 0.3-0.6 s).
+RADAR_EMULATION_START_ACCEL = 1.2
 
 # radar emulation stop-and-go phase timings
 CRZ_CTRL_LATCH_FRAMES = int(round(2.0 / DT_CTRL))
@@ -36,6 +42,30 @@ CRZ_CTRL_RESUME_REACTIVATE_FRAMES = int(round(0.08 / DT_CTRL))
 CRZ_INFO_RESUME_PHASE_FRAMES = int(round(0.20 / DT_CTRL))
 HOLD_REQUEST_FRAMES = int(round(6.0 / DT_CTRL))
 RESUME_RELEASE_FRAMES = int(round(0.5 / DT_CTRL))
+# openpilot's go at a standstill (CC.cruiseControl.resume: no shouldStop) presses RES and releases the car's hold only
+# once it has lasted this long. On openpilot 0.11 nothing else filters it: the long state stays 'stopping' at a
+# standstill whatever the plan says, and resume follows a single plan cycle. The plan's go flickers: one cycle with a lead
+# creeping off 4 m ahead (route 00000054 12:25:15.1 and 12:27:55.35, each followed by a release, a revert and a re-roll),
+# 0.35 s followed by 38 s more of the model's stop (00000054 12:31:52.65, no lead). StarPilot 6 released after 0.35 s of
+# aTarget above 0.15 m/s^2 (at once with a lead), a stronger signal than no shouldStop alone. Real departures held the go
+# 1 s and more.
+RESUME_SUSTAIN_FRAMES = int(round(0.5 / DT_CTRL))
+# A departure (a release made at a standstill for openpilot's go, below) that moves acts on openpilot's stop once it has
+# lasted this long (from its first cycle, standing or moving): then the near-stop braking and the stop bits, as on any
+# stop. The plan's shouldStop flickers for 0.10-0.16 s at a crawl (2 of 18 logged approaches); in a departure the
+# near-stop braking took such a flicker to a stop and the car started again, the roll and stop this is all about. A real
+# stop in a departure is braked that much later, with openpilot's own stopping command meanwhile (about 0.1-0.2 m more at
+# a crawl). The 'stopping' that the first moving cycles still carry from the standstill never counts (stale_stopping
+# below): carControl is computed from the carState of the cycle before, card reuses the last carControl when the next one
+# is late (routes 54-61: on 21% of long-active cycles, two in a row on 0.17%), and without faster takeoffs controlsd
+# publishes the long state of the cycle before (route 0000000a 10:49:11.70: four moving cycles still 'stopping').
+DEPARTURE_STOP_FRAMES = int(round(0.25 / DT_CTRL))
+# A standing departure whose wheels have not turned this long after its last RESUME_UNLATCHING pulse, with the car's hold
+# holding (EPB HOLD_STATE 3), sends the pulse again: a release made about when the car's hold engages (about 3 s into a
+# stop) can come too early for it. Every logged release let the hold go on its first pulse (HOLD 3 -> 5 within 0.06 s,
+# 2 after 0.6-0.85 s, the wheels turning 0.5-1.9 s after the pulse; in the slowest, route 0000000b, HOLD 2 at 0.67 s).
+DEPARTURE_UNLATCH_RETRY_FRAMES = int(round(1.5 / DT_CTRL))
+DEPARTURE_WHEELS_STILL_SPEED = 0.05   # m/s, vEgo (the wheels): 0.0000 in every logged row held by HOLD_STATE 3
 
 # hybrid long (see hybrid.py)
 HYBRID_MODE_READ_STEP = 10                          # experimental-mode state is read at 10 Hz
@@ -105,6 +135,11 @@ class CarController(CarControllerBase):
     self.resume_ctrl_active_prev = False
     self.virtual_resume_sent_latched = False
     self.resume_button_prev = False
+    self.resume_frames = 0          # consecutive standstill cycles with openpilot's go (RESUME_SUSTAIN_FRAMES)
+    self.departure = False          # released at a standstill for a go, until under way (or openpilot stops again)
+    self.departure_stopping_frames = 0
+    self.departure_hold_frames = 0  # a standing departure's still wheels since its last pulse (DEPARTURE_UNLATCH_RETRY_FRAMES)
+    self.start_capped = False       # a start that began as a departure, until under way (RADAR_EMULATION_START_ACCEL)
     self.radar_suppress_failed = None
     self.params = Params()
     # the onroad hybrid icon reads MazdaHybridMaster from the memory-backed store (see hybrid.py)
@@ -149,6 +184,11 @@ class CarController(CarControllerBase):
     self.resume_ctrl_active_prev = False
     self.virtual_resume_sent_latched = False
     self.resume_button_prev = False
+    self.resume_frames = 0
+    self.departure = False
+    self.departure_stopping_frames = 0
+    self.departure_hold_frames = 0
+    self.start_capped = False
 
   def _hybrid_experimental(self) -> bool:
     """The driver's mode choice, never an automatic trigger: Experimental Mode on (emulation) or off (MRCC).
@@ -291,9 +331,10 @@ class CarController(CarControllerBase):
     # a stop on the shoulder): no RES press and no planner release until the driver's gas, an override or a
     # wheel RES. CS.hazard_lights is the hazard switch itself, not the flashing lamps. A wheel RES at the
     # standstill lifts the block for the rest of that stop, so the release is not taken back half a second later.
-    if CS.out.standstill and bool(getattr(CS, "accel_button", 0)):
+    standstill = CS.out.standstill
+    if standstill and bool(getattr(CS, "accel_button", 0)):
       self.hazard_release_latched = True
-    elif not CS.out.standstill:
+    elif not standstill:
       self.hazard_release_latched = False
     hazards = bool(getattr(CS, "hazard_lights", False)) and not self.hazard_release_latched
     can_sends = []
@@ -309,7 +350,7 @@ class CarController(CarControllerBase):
       lat_only = bool(lat_active and not CC.enabled)
       if not lat_only:
         crawl.active, crawl = False, None
-      elif CS.out.standstill:
+      elif standstill:
         crawl.active, lat_active = False, False
 
     if lat_active:
@@ -372,16 +413,30 @@ class CarController(CarControllerBase):
       # every cycle whoever is the ACC master
       pcm_frames = None
       sync_cancel = False
+      resume = CC.cruiseControl.resume
+      v_ego = CS.out.vEgo
+      gas = CS.out.gasPressed
+      # Radar emulation: openpilot's go at a standstill presses RES (and so releases the car's hold, below) once it has
+      # lasted RESUME_SUSTAIN_FRAMES, and for as long as a release it made still stands (a flicker of the plan's stop does
+      # not take that back). Hazards block it, as before.
+      go_frames = self.resume_frames
+      self.resume_frames = go_frames + 1 if radar_emulation and standstill and resume else 0
+      if go_frames and not self.resume_frames:
+        # Each go at a standstill, for the first drives' check of RESUME_SUSTAIN_FRAMES: how long it lasted, whether a
+        # release stands at its end (False: none was made, or the hazards took it back) and whether the car moved.
+        carlog.warning({"event": "mazdaEmulationStandstillGo", "frames": go_frames, "released": self.departure,
+                        "moved": not standstill, "gas": gas})
+      virtual_res = (radar_emulation and standstill and resume and not hazards and self.frame % 5 == 0 and
+                     (self.departure or self.resume_frames >= RESUME_SUSTAIN_FRAMES))
       if self.pcm_cruise is not None:
         pcm_frames = self.pcm_cruise.update(master=radar_emulation, cruise_engaged=CS.out.cruiseState.enabled,
-                                            brake=CS.out.brakePressed, gas=CS.out.gasPressed, standstill=CS.out.standstill,
+                                            brake=CS.out.brakePressed, gas=gas, standstill=standstill,
                                             can_valid=CS.out.canValid, enabled=CC.enabled,
                                             long_active=CC.longActive and not self.mrcc_switch.drop_cruise,
                                             mrcc_switching=self.mrcc_switch.dropping or self.mrcc_switch.handing_back,
-                                            now_ns=now_nanos, v_ego=CS.out.vEgo)
-        resume_press = radar_emulation and CS.out.standstill and CC.cruiseControl.resume and not hazards and self.frame % 5 == 0
+                                            now_ns=now_nanos, v_ego=v_ego)
         want_cancel = (self.mrcc_switch.press_cancel or self.pcm_cruise.want_cancel) if radar_emulation else self.cancel_stuck_mrcc
-        sync_cancel = self.cruise_buttons.update(CS, now_nanos, want_cancel and not resume_press)
+        sync_cancel = self.cruise_buttons.update(CS, now_nanos, want_cancel and not virtual_res)
         if sync_cancel and radar_emulation and self.pcm_cruise.want_cancel:
           self.pcm_cruise.note_cancel_sent()
       virtual_resume_sent = False
@@ -391,7 +446,7 @@ class CarController(CarControllerBase):
         # 00000028): with the Torque Interceptor pcm_cruise.py presses CANCEL for that, other configurations still only
         # send them. A RES press is still needed to ask the chassis to release the HOLD latch after a full stop.
         self.brake_counter = 0
-        if CS.out.standstill and CC.cruiseControl.resume and not hazards and self.frame % 5 == 0:
+        if virtual_res:
           can_sends.append(mazdacan.create_button_cmd(self.packer, self.CP, CS.crz_btns_counter, Buttons.RESUME))
           virtual_resume_sent = True
         elif sync_cancel:
@@ -422,7 +477,7 @@ class CarController(CarControllerBase):
         # Two reasons to press RES while the stock radar is the master: Mazda Stop and Go needs one
         # (or the gas) after a stop of more than 3 seconds, and a radar that came back from a
         # hand-back in standby needs one to start driving again (see hybrid.MrccResync).
-        if (CC.cruiseControl.resume or self.mrcc_resync.press_resume) and self.frame % 5 == 0:
+        if (resume or self.mrcc_resync.press_resume) and self.frame % 5 == 0:
           can_sends.append(mazdacan.create_button_cmd(self.packer, self.CP, CS.crz_btns_counter, Buttons.RESUME))
 
       # send HUD alerts
@@ -437,20 +492,23 @@ class CarController(CarControllerBase):
         # MrccSwitch drops the car's cruise by sending these frames inactive, the same way an openpilot
         # disengage does here. Never set outside hybrid long.
         long_active = CC.longActive and not self.mrcc_switch.drop_cruise
-        stopping = CC.actuators.longControlState == LongCtrlState.stopping
-        starting = CC.actuators.longControlState == LongCtrlState.starting
+        actuators = CC.actuators
+        long_control_state = actuators.longControlState
+        accel_request = actuators.accel
+        stopping = long_control_state == LongCtrlState.stopping
+        starting = long_control_state == LongCtrlState.starting
         # Do not treat tiny positive low-speed PID noise as a real restart request.
         # Only the explicit upstream starting phase releases the synthetic HOLD clamp.
         restart_requested = starting
         # Physical wheel RES survives radar suppression on CRZ_BTNS. For virtual RES,
         # do not start the synthetic unlatch path until the first RES frame has
         # actually been transmitted on the bus.
-        if not CC.cruiseControl.resume or not CS.out.standstill:
+        if not resume or not standstill:
           self.virtual_resume_sent_latched = False
         elif virtual_resume_sent:
           self.virtual_resume_sent_latched = True
         physical_resume_requested = bool(CS.accel_button)
-        virtual_resume_requested = CC.cruiseControl.resume and self.virtual_resume_sent_latched
+        virtual_resume_requested = resume and self.virtual_resume_sent_latched
         effective_resume_requested = False
         release_hold_requested = False
         release_brake = False
@@ -464,18 +522,32 @@ class CarController(CarControllerBase):
           self.resume_phase_frames = 0
           self.resume_ctrl_active_prev = False
           self.virtual_resume_sent_latched = False
+          self.departure = False
+          self.departure_stopping_frames = 0
+          self.departure_hold_frames = 0
+          self.start_capped = False
         else:
-          if stopping:
+          # A moving departure tolerates openpilot's 'stopping' for DEPARTURE_STOP_FRAMES: no stop latched meanwhile.
+          # Two kinds are openpilot saying go and do not count: with resume, computed from a standstill carState with
+          # the plan's go (the long state cannot leave 'stopping' there; card may also reuse such a carControl when the
+          # next one is late), and with a positive command (LongControl's stopping output is never positive here: the
+          # long state of the cycle before, published with this cycle's pid command by controlsd without faster
+          # takeoffs).
+          stale_stopping = stopping and (resume or accel_request > 0.0)
+          stop_tolerated = (stopping and self.departure and not standstill and
+                            (stale_stopping or self.departure_stopping_frames < DEPARTURE_STOP_FRAMES))
+          if stopping and not stop_tolerated:
             self.stop_intent_latched = True
 
-          hold_latched_ready = CS.out.standstill and self.standstill_hold_frames > HOLD_REQUEST_FRAMES
           # A physical wheel RES is an explicit driver request, so honour it immediately.
           # With the radar silenced nothing else acts on the CRZ_BTNS press, and gating it
           # behind the 6s latch phase made the button dead for exactly the short stops
-          # where it is wanted. Virtual RES keeps the latch requirement so a transient
-          # shouldStop flicker cannot release the hold early.
-          physical_resume_unlatch_requested = CS.out.standstill and physical_resume_requested
-          virtual_resume_unlatch_requested = CS.out.standstill and virtual_resume_requested and hold_latched_ready and not hazards
+          # where it is wanted. A virtual RES goes out only for a sustained go (RESUME_SUSTAIN_FRAMES), which is what
+          # keeps a shouldStop flicker from releasing the hold, at any stop length: on openpilot 0.11 the long state
+          # stays 'stopping' at a standstill, so nothing but RES releases the hold, and the 6 s wait this used to have
+          # left every shorter stop held while openpilot asked to go (route 00000055 19:48:57.9, the driver's gas).
+          physical_resume_unlatch_requested = standstill and physical_resume_requested
+          virtual_resume_unlatch_requested = standstill and virtual_resume_requested and not hazards
           resume_unlatch_requested = physical_resume_unlatch_requested or virtual_resume_unlatch_requested
           effective_resume_requested = resume_unlatch_requested
           resume_rising_edge = effective_resume_requested and not self.resume_button_prev
@@ -484,46 +556,81 @@ class CarController(CarControllerBase):
           # sufficient on its own. HOLD_REQUEST_FRAMES governs how long HOLD is applied,
           # not whether a release is permitted -- conflating the two is what left the car
           # latched until the driver touched the gas.
-          planner_release_requested = (CC.cruiseControl.override or CS.out.gasPressed or
-                                       (not hazards and (restart_requested or (CC.cruiseControl.resume and not stopping))))
+          planner_release_requested = (CC.cruiseControl.override or gas or
+                                       (not hazards and (restart_requested or (resume and not stopping))))
           base_release_hold_requested = planner_release_requested or release_brake
 
-          if CS.out.standstill and self.stop_intent_latched and not base_release_hold_requested:
+          if standstill and self.stop_intent_latched and not base_release_hold_requested:
             self.standstill_hold_frames += 1
           else:
             self.standstill_hold_frames = 0
 
-          if CS.out.standstill and not base_release_hold_requested and resume_rising_edge and self.standstill_hold_frames >= CRZ_CTRL_PASSIVE_FRAMES:
+          if standstill and not base_release_hold_requested and resume_rising_edge and self.standstill_hold_frames >= CRZ_CTRL_PASSIVE_FRAMES:
             # Stock briefly re-enables ACC in the latched-hold profile when RES is first
             # pressed, then drops back into the active stop-go profile.
             self.resume_crz_latched_frames = CRZ_CTRL_RESUME_REACTIVATE_FRAMES
           elif self.resume_crz_latched_frames > 0:
             self.resume_crz_latched_frames -= 1
 
-          # Drive the synthetic unlatch sequence from the planner too, not just RES.
-          if resume_unlatch_requested or (planner_release_requested and self.stop_intent_latched and CS.out.standstill):
+          # Drive the synthetic unlatch sequence from the planner too, not just RES. A release made at a standstill (a
+          # departure) stands while openpilot still asks to go, until the car moves: the car's hold lets go 0.7-0.85 s
+          # after the release and, once it has, the hold brake at a standstill no longer holds the car, which crept
+          # against it and was braked to a stop a foot later (routes 00000054 12:25:15.6 and 12:27:55.9 after a
+          # one-cycle go, 00000057 12:26:16.9 with the go held). Back on the hold only after RESUME_RELEASE_FRAMES without
+          # a go (or with the hazards on); a shorter flicker of the stop does not take the release back. A crawl that
+          # reads standstill again (ENGINE_DATA speed is 0 below about 0.25 m/s) with the long state still not
+          # 'stopping' is the same departure.
+          if standstill and (resume_unlatch_requested or (planner_release_requested and self.stop_intent_latched) or
+                             (self.departure and (planner_release_requested or (not hazards and (resume or not stopping))))):
             self.resume_release_frames = RESUME_RELEASE_FRAMES
+            if not self.departure:
+              self.departure, self.departure_stopping_frames = True, 0
           elif self.resume_release_frames > 0:
             self.resume_release_frames -= 1
-            if self.resume_release_frames == 0 and CS.out.standstill and planner_release_requested and not stopping:
-              # Still standing when the window runs out: the car's hold can take longer than that to
-              # let go, and the standstill hold below would then brake against openpilot's own start.
-              # Stay released while openpilot still asks to go (routes 0000002b at 426 s, 0000002e at
-              # 880 s: the command went back to the hold brake and the driver had to press the gas).
-              self.resume_release_frames = 1
+          if self.departure:
+            # openpilot's stop (the plan's shouldStop), counted from its first cycle whether the car stands or moves
+            self.departure_stopping_frames = self.departure_stopping_frames + 1 if stopping and not stale_stopping else 0
+            if standstill:
+              if self.resume_release_frames == 0:
+                if 0 < self.departure_stopping_frames <= DEPARTURE_STOP_FRAMES and not hazards:
+                  # a crawl that reads standstill (ENGINE_DATA's speed is 0 below about 0.25 m/s) during a stop still
+                  # tolerated: released (idle creep) for the rest of the tolerance
+                  self.resume_release_frames = 1
+                else:
+                  self.departure = False
+            elif self.departure_stopping_frames > DEPARTURE_STOP_FRAMES:
+              # Moving, and openpilot's stop outlasts the tolerance: openpilot is stopping again. The stop latched above,
+              # the near-stop braking and the stop bits below, as on any stop. Until then idle creep or more while the
+              # release window from the standstill still runs (the first moving cycles carry the standstill's stopping
+              # output, -2.0), then openpilot's own stopping command.
+              self.departure = False
+              self.resume_release_frames = 0
+            elif not stopping:
+              # Moving: openpilot's own command, without the near-stop clamp, up to the start until under way
+              self.resume_release_frames = 0
+              self.departure = v_ego <= NEAR_STOP_ENTRY_SPEED
+          # The start stays bounded until under way whatever ends the departure: never the planner's standstill target
+          if self.departure:
+            self.start_capped = True
+          elif standstill or v_ego > NEAR_STOP_ENTRY_SPEED:
+            self.start_capped = False
 
           release_brake = self.resume_release_frames > 0
-          release_hold_requested = base_release_hold_requested or resume_unlatch_requested or release_brake
+          # From this cycle's window, not the one it started with: on the cycle a release ends, the stop that ends it
+          # takes over at once. With the window it started with, that cycle cleared the stop latch (a frame of the hold
+          # brake without the stop bits and with the cruise profile at the end of every release; and a departure ended
+          # by a stop while moving went out unclamped and uncapped: the planner's standstill target, +2000 raw).
+          release_hold_requested = planner_release_requested or resume_unlatch_requested or release_brake
           stop_go_release_requested = self.stop_intent_latched and release_hold_requested
 
-          if release_hold_requested or (not CS.out.standstill and not stopping and CS.out.vEgo > NEAR_STOP_ENTRY_SPEED):
+          if release_hold_requested or (not standstill and not stopping and v_ego > NEAR_STOP_ENTRY_SPEED):
             self.stop_intent_latched = False
 
         # Only enter the synthetic stop-go/HOLD path once upstream has actually
         # committed to a stop; keep it latched through standstill until a real
         # restart or a driver override releases it.
         stop_go_request = long_active and self.stop_intent_latched and not release_hold_requested
-        standstill_hold_request = stop_go_request and CS.out.standstill
+        standstill_hold_request = stop_go_request and standstill
         hold_latched = standstill_hold_request and self.standstill_hold_frames > HOLD_REQUEST_FRAMES
         brake_release_requested = release_hold_requested or effective_resume_requested
 
@@ -533,9 +640,21 @@ class CarController(CarControllerBase):
         # of sitting indefinitely in the passive-hold substate.
         crz_hold_passive = standstill_hold_request and self.standstill_hold_frames >= CRZ_CTRL_PASSIVE_FRAMES and not effective_resume_requested
         release_brake = self.resume_release_frames > 0
-        crz_ctrl_resume_active = release_brake and CS.out.vEgo < RADAR_EMULATION_V_EGO_STARTING and not crz_hold_latched and not crz_hold_passive
+        crz_ctrl_resume_active = release_brake and v_ego < RADAR_EMULATION_V_EGO_STARTING and not crz_hold_latched and not crz_hold_passive
+        # A standing departure whose wheels have not turned DEPARTURE_UNLATCH_RETRY_FRAMES after its last pulse, with the
+        # car's hold holding (EPB HOLD_STATE 3), is pulsed again: the release stands while openpilot says go, and its one
+        # pulse can come before the car's hold engages (about 3 s into a stop), which would then hold the car until
+        # the driver's gas. Never while the car creeps or once its hold has let go.
+        if crz_ctrl_resume_active and self.departure and standstill and v_ego < DEPARTURE_WHEELS_STILL_SPEED:
+          self.departure_hold_frames += 1
+        else:
+          self.departure_hold_frames = 0
         if crz_ctrl_resume_active:
-          if not self.resume_ctrl_active_prev:
+          retry = self.departure_hold_frames >= DEPARTURE_UNLATCH_RETRY_FRAMES and CS.auto_hold_active
+          if not self.resume_ctrl_active_prev or retry:
+            if retry:
+              carlog.warning({"event": "mazdaEmulationUnlatchRetry", "frames": self.departure_hold_frames})
+            self.departure_hold_frames = 0
             self.resume_phase_frames = CRZ_INFO_RESUME_PHASE_FRAMES
           elif self.resume_phase_frames > 0:
             self.resume_phase_frames -= 1
@@ -553,17 +672,21 @@ class CarController(CarControllerBase):
         handover_accel = None
         if self.handover_frames > 0:
           self.handover_frames -= 1
-          handover_accel = self.handover_filter.update(CC.actuators.accel)
+          handover_accel = self.handover_filter.update(accel_request)
         if long_active:
-          accel = CC.actuators.accel
-          if handover_accel is not None and not CS.out.standstill:
+          accel = accel_request
+          if handover_accel is not None and not standstill:
             accel = handover_accel
           if release_brake:
             accel = max(accel, 0.0)
-          elif CS.out.standstill:
+          elif standstill:
             accel = hold_latched_accel() if hold_latched else hold_brake_accel()
-          elif self.stop_intent_latched and not release_hold_requested and (stopping or CS.out.vEgo < NEAR_STOP_ENTRY_SPEED):
-            accel = min(accel, near_stop_brake_accel(CS.out.vEgo))
+          elif self.stop_intent_latched and not release_hold_requested and (stopping or v_ego < NEAR_STOP_ENTRY_SPEED):
+            accel = min(accel, near_stop_brake_accel(v_ego))
+          if self.start_capped:
+            # Idle creep while the long state still says 'stopping' at the standstill, then openpilot's own command up
+            # to StarPilot 6's start (RADAR_EMULATION_START_ACCEL) until under way: not the planner's standstill target
+            accel = min(accel, RADAR_EMULATION_START_ACCEL)
 
         # hold the radar in its programming session so it stays silent (hybrid: the radar
         # manager owns all UDS traffic, including this)
@@ -585,7 +708,7 @@ class CarController(CarControllerBase):
           crz_info_hold_request = stop_go_request = hold_latched = crz_hold_latched = crz_hold_passive = False
           crz_ctrl_resume_active = crz_info_resume_unlatching = False
           synthetic_radar_lead = frames_active and lead_visible
-          gas_override = frames_active and CS.out.gasPressed
+          gas_override = frames_active and gas
         # openpilot's accel goes out only in its command frames (the handover blend included)
         long_applied = long_active and (pcm_frames is None or pcm_frames == EmulationFrames.COMMAND)
         if (self.frame - self.heartbeat_phase) % RADAR_HEARTBEAT_STEP == 0:
@@ -605,7 +728,7 @@ class CarController(CarControllerBase):
                                                           crz_resume_active=crz_ctrl_resume_active,
                                                           crz_info_resume_unlatching=crz_info_resume_unlatching,
                                                           crz_available=CS.out.cruiseState.available,
-                                                          v_ego=CS.out.vEgo, gas_override=gas_override))
+                                                          v_ego=v_ego, gas_override=gas_override))
           self.long_counter = (self.long_counter + 1) % 16
         self.resume_button_prev = effective_resume_requested
 

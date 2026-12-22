@@ -3,6 +3,7 @@ while it stands, then asks to go."""
 import pytest
 
 from opendbc.car.structs import car
+from opendbc.car.mazda.carcontroller import RESUME_RELEASE_FRAMES
 from opendbc.car.mazda.interface import CarInterface
 from opendbc.car.mazda.longitudinal import RADAR_BUS
 from opendbc.car.mazda.values import CAR, MazdaSafetyFlags
@@ -90,9 +91,14 @@ def test_no_brake_against_openpilots_own_start(hold_lets_go_s, start_accel):
 
 
 def test_hold_returns_when_openpilot_decides_to_stay_stopped():
+  # The release stands RESUME_RELEASE_FRAMES after openpilot's last go, so that a flicker of its stop does not take it
+  # back (test_stop_and_go_sp7.py), where it used to end RESUME_RELEASE_FRAMES after its first: openpilot goes for 30
+  # cycles here, so back on the brake 30 + RESUME_RELEASE_FRAMES cycles into the go (a command every 2 cycles), for good.
   cmds, moved = stop_and_go(9.0, stopping_again_frame=GO_FRAME + 30)
   assert moved is None
-  assert cmds[-1] < 0 and sum(c < 0 for c in cmds) > 0.8 * len(cmds)   # back on the brake once the window ends
+  back = next(i for i, c in enumerate(cmds) if c < 0)
+  assert abs(back - (30 + RESUME_RELEASE_FRAMES) // 2) <= 1
+  assert all(c < 0 for c in cmds[back:])
 
 
 def test_hazards_keep_the_hold_until_the_driver_acts():
