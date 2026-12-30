@@ -4,10 +4,11 @@ from tempfile import TemporaryDirectory
 
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.mazda.values import CAR, MazdaSafetyFlags
-from opendbc.car.structs import CarParams
+from opendbc.car import structs
 from openpilot.common.params import Params
 from openpilot.starpilot.lateral.controller_selection import DOCUMENT_KEY as SELECTION_KEY, ControllerMode, replace_mode
-from openpilot.starpilot.lateral.gain_runtime import create_gain_owner, gain_supported_cp
+from openpilot.starpilot.lateral.gain_runtime import create_gain_owner
+from openpilot.starpilot.lateral.torque_runtime import gain_supported_cp
 from openpilot.starpilot.lateral.gm_geometry_runtime import geometry_basis, geometry_supported_cp, read_geometry
 from openpilot.starpilot.lateral.torque_settings import DOCUMENT_KEY, parse_document
 from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner
@@ -21,7 +22,7 @@ def cx8_ti_re():
   cp.dashcamOnly = False
   cp.notCar = False
   cp.flags = int(cp.flags) | int(MazdaSafetyFlags.TORQUE_INTERCEPTOR | MazdaSafetyFlags.RADAR_EMULATION)
-  cp.safetyConfigs[0].safetyModel = CarParams.SafetyModel.mazda
+  cp.safetyConfigs[0].safetyModel = structs.CarParams.SafetyModel.mazda
   cp.safetyConfigs[0].safetyParam = int(MazdaSafetyFlags.GEN1 | MazdaSafetyFlags.TORQUE_INTERCEPTOR |
                                         MazdaSafetyFlags.RADAR_EMULATION)
   return cp
