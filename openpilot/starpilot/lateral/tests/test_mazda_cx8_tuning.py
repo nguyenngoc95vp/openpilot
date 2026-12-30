@@ -1,6 +1,7 @@
 """CX-8 TI_RE admission for the existing lateral tuning UI and runtime owners."""
 
 from tempfile import TemporaryDirectory
+import json
 
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.mazda.values import CAR, MazdaSafetyFlags
@@ -44,7 +45,7 @@ def test_cx8_developer_lateral_page_exposes_all_requested_controls():
     params = Params(directory)
     params.put_bool("ForceAutoTuneOff", False, block=True)
     cp = cx8_ti_re()
-    params.put(SELECTION_KEY, replace_mode(None, cp, ControllerMode.STANDARD), block=True)
+    params.put(SELECTION_KEY, json.loads(replace_mode(None, cp, ControllerMode.STANDARD)), block=True)
     owner = FeatureSettingsOwner(params, lambda _group: True,
       vehicle_fingerprint=lambda: str(cp.carFingerprint), vehicle_params=lambda: cp)
 
@@ -61,7 +62,7 @@ def test_cx8_developer_lateral_page_exposes_all_requested_controls():
 
     raw = params.get(DOCUMENT_KEY)
     assert raw is not None
-    profile = parse_document(raw)[str(cp.carFingerprint)]
+    profile = parse_document(json.dumps(raw).encode("utf-8"))[str(cp.carFingerprint)]
     assert profile.geometry is not None
     assert profile.geometry.ratio.mode == "custom"
     selected = read_geometry(params, cp)
@@ -69,7 +70,9 @@ def test_cx8_developer_lateral_page_exposes_all_requested_controls():
     assert selected.profile.ratio.custom_value == profile.geometry.ratio.custom_value
     assert geometry_basis(cp) == profile.geometry.basis
 
-    gain_request = row_change(rows["torque:gain:mode"])
+    gain_page = owner.snapshot("torque/developer", parked=True, system_long=False, lateral_context=True, metric=False)
+    gain_rows = {row.key: row for row in gain_page.rows}
+    gain_request = row_change(gain_rows["torque:gain:mode"])
     assert gain_request is not None and gain_request.value == "Custom"
     assert owner.apply(gain_request)
     updated_rows = {row.key: row for row in owner.snapshot(
@@ -81,7 +84,7 @@ def test_cx8_developer_lateral_page_exposes_all_requested_controls():
     assert gain_value_request is not None
     assert owner.apply(gain_value_request)
 
-    profile = parse_document(params.get(DOCUMENT_KEY))[str(cp.carFingerprint)]
+    profile = parse_document(json.dumps(params.get(DOCUMENT_KEY)).encode("utf-8"))[str(cp.carFingerprint)]
     assert profile.proportional_gain.mode == "custom"
 
     class FakePid:
