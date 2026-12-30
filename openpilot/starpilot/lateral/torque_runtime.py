@@ -10,7 +10,7 @@ from pathlib import Path
 from opendbc.car import structs
 from openpilot.cereal.services import SERVICE_LIST
 from openpilot.starpilot.lateral.torque_tuning import TorqueSource, TorqueTuning
-from openpilot.starpilot.lateral.torque_supported import BOLT_VEHICLES, GM_VEHICLES
+from openpilot.starpilot.lateral.torque_supported import BOLT_VEHICLES, GAIN_VEHICLES, GM_VEHICLES
 from openpilot.starpilot.lateral.torque_settings import (
   DOCUMENT_KEY, LEGACY_KEYS, MAX_DOCUMENT_BYTES, interpret_legacy, parse_document, resolve_document,
 )
@@ -74,6 +74,11 @@ def supported_cp(CP) -> bool:
           math.isfinite(float(CP.lateralTuning.torque.latAccelOffset)) and
           math.isfinite(float(CP.lateralTuning.torque.friction)) and
           float(CP.lateralTuning.torque.friction) >= 0)
+
+
+def gain_supported_cp(CP) -> bool:
+  """Only expose manual proportional gain on explicitly qualified profiles."""
+  return str(CP.carFingerprint) in GAIN_VEHICLES and supported_cp(CP)
 
 
 def production_supported_cp(CP) -> bool:
