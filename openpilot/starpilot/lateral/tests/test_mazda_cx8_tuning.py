@@ -6,7 +6,8 @@ from opendbc.car.car_helpers import interfaces
 from opendbc.car.mazda.values import CAR, MazdaSafetyFlags
 from opendbc.car.structs import CarParams
 from openpilot.common.params import Params
-from openpilot.starpilot.lateral.gain_runtime import gain_supported_cp
+from openpilot.starpilot.lateral.controller_selection import DOCUMENT_KEY as SELECTION_KEY, ControllerMode, replace_mode
+from openpilot.starpilot.lateral.gain_runtime import create_gain_owner, gain_supported_cp
 from openpilot.starpilot.lateral.gm_geometry_runtime import geometry_basis, geometry_supported_cp, read_geometry
 from openpilot.starpilot.lateral.torque_settings import DOCUMENT_KEY, parse_document
 from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner
@@ -42,6 +43,7 @@ def test_cx8_developer_lateral_page_exposes_all_requested_controls():
     params = Params(directory)
     params.put_bool("ForceAutoTuneOff", False, block=True)
     cp = cx8_ti_re()
+    params.put(SELECTION_KEY, replace_mode(None, cp, ControllerMode.STANDARD), block=True)
     owner = FeatureSettingsOwner(params, lambda _group: True,
       vehicle_fingerprint=lambda: str(cp.carFingerprint), vehicle_params=lambda: cp)
 
@@ -65,3 +67,29 @@ def test_cx8_developer_lateral_page_exposes_all_requested_controls():
     assert selected.profile is not None
     assert selected.profile.ratio.custom_value == profile.geometry.ratio.custom_value
     assert geometry_basis(cp) == profile.geometry.basis
+
+    gain_request = row_change(rows["torque:gain:mode"])
+    assert gain_request is not None and gain_request.value == "Custom"
+    assert owner.apply(gain_request)
+    updated_rows = {row.key: row for row in owner.snapshot(
+      "torque/developer", parked=True, system_long=False, lateral_context=True, metric=False).rows}
+    gain_value = updated_rows["torque:gain:value"]
+    assert gain_value.available
+    assert gain_value.minimum <= float(gain_value.value) <= gain_value.maximum
+    gain_value_request = row_change(gain_value)
+    assert gain_value_request is not None
+    assert owner.apply(gain_value_request)
+
+    profile = parse_document(params.get(DOCUMENT_KEY))[str(cp.carFingerprint)]
+    assert profile.proportional_gain.mode == "custom"
+
+    class FakePid:
+      _k_p = [list(profile.gain_basis.source_table[0]), list(profile.gain_basis.source_table[1])]
+
+    class FakeController:
+      controller_mode = ControllerMode.STANDARD
+      pid = FakePid()
+
+    gain_owner = create_gain_owner(params, cp, FakeController())
+    assert gain_owner is not None
+    assert FakeController.pid._k_p[1] == [profile.proportional_gain.custom_value]
