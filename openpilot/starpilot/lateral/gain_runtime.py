@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from openpilot.starpilot.lateral.torque_runtime import gm_manual_supported_cp as supported_cp
+from openpilot.starpilot.lateral.torque_runtime import gain_supported_cp as supported_cp
 from openpilot.starpilot.lateral.torque_supported import BOLT_VEHICLES
 from openpilot.starpilot.lateral.torque_settings import DOCUMENT_KEY, MAX_DOCUMENT_BYTES, GainBasis, parse_document
 from openpilot.starpilot.saved_source import read_saved
