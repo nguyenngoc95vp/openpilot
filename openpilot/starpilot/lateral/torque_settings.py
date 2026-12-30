@@ -8,7 +8,7 @@ import json
 import math
 from typing import TYPE_CHECKING, cast
 
-from openpilot.starpilot.lateral.torque_supported import BOLT_VEHICLES, GAIN_VEHICLES, GM_VEHICLES
+from openpilot.starpilot.lateral.torque_supported import BOLT_VEHICLES, GAIN_VEHICLES, GEOMETRY_VEHICLES, GM_VEHICLES
 
 DOCUMENT_KEY = "TorqueOverrideDocument"
 LEGACY_KEYS = ("SteerLatAccel", "SteerFriction", "SteerLatAccelStock", "SteerFrictionStock")
@@ -201,7 +201,7 @@ def parse_document(raw: bytes) -> dict[str, PlatformProfile]:
         raise ValueError("Out-of-range proportional gain")
     geometry = None
     if "geometry" in value:
-      if fingerprint not in GM_VEHICLES:
+      if fingerprint not in GEOMETRY_VEHICLES:
         raise ValueError("Unsupported geometry profile")
       geometry = parse_geometry(value["geometry"])
     flm = None
@@ -365,7 +365,7 @@ def parse_geometry(value: object) -> GeometryProfile:
 
 def replace_geometry(profiles: dict[str, PlatformProfile], fingerprint: str, torque_basis: tuple[float, float, float],
                      basis: tuple[float, float], field: str, value: object) -> dict[str, PlatformProfile]:
-  if fingerprint not in GM_VEHICLES or not valid_basis(torque_basis):
+  if fingerprint not in GEOMETRY_VEHICLES or not valid_basis(torque_basis):
     raise ValueError("Unsupported geometry edit")
   prior = profiles.get(fingerprint, PlatformProfile(torque_basis, FieldChoice(), FieldChoice()))
   geometry = prior.geometry or GeometryProfile(basis)
