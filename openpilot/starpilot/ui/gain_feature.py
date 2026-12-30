@@ -44,16 +44,18 @@ class GainFeature:
               FeatureRow("torque:gain:mode", "Steering response source", "Custom", raw,
                          choices=("Selected controller",), available=allowed, capability=capability, dependencies=dependencies,
                          default_value="Selected controller"))
-    rows = [FeatureRow("", "Manual steering response",
-                       "Higher values respond more strongly; lower values respond more gently. First manual activation " +
-                       "requires a driving-process restart; an active tuning owner refreshes changes during the drive.")]
-    rows.append(FeatureRow("torque:gain:mode", "Steering response source",
+    mazda = capability[0] == "MAZDA_CX8"
+    response_label = "KP factor" if mazda else "Steering response"
+    rows = [FeatureRow("", "Manual " + response_label,
+                       "Scales the selected torque controller's proportional gain. Higher values respond more strongly; lower values respond more gently. " +
+                       "First manual activation requires a driving-process restart; an active tuning owner refreshes changes during the drive.")]
+    rows.append(FeatureRow("torque:gain:mode", response_label + " source",
                            "Custom" if choice.mode == "custom" else "Selected controller", raw,
                            choices=("Selected controller", "Custom"), available=allowed, capability=capability, dependencies=dependencies,
                            default_value="Selected controller"))
     if choice.mode == "custom":
       low, high = gain_bounds(capability[0], basis)
-      rows.append(FeatureRow("torque:gain:value", "Steering response", f"{choice.custom_value:.2f}", raw,
+      rows.append(FeatureRow("torque:gain:value", response_label, f"{choice.custom_value:.2f}", raw,
                              minimum=low, maximum=high, step=0.05, available=allowed,
                              default_value="Selected controller", default_key="torque:gain:mode",
                              capability=capability, dependencies=dependencies))
