@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 import json
 
-from openpilot.starpilot.lateral.torque_supported import BOLT_VEHICLES, GM_VEHICLES
+from openpilot.starpilot.lateral.torque_supported import BOLT_VEHICLES, GAIN_VEHICLES, GM_VEHICLES
 from openpilot.starpilot.lateral.controller_selection import DOCUMENT_KEY as SELECTION_KEY, selection_from_bytes
 from openpilot.starpilot.lateral.torque_runtime import factor_edit_supported
 from openpilot.starpilot.lateral.torque_settings import (
@@ -227,7 +227,7 @@ class TorqueFeature:
     if bolt:
       rows.insert(0, FeatureRow("", "Manual friction", "Compensates steering friction. First manual activation requires " +
                                "a driving-process restart; an active tuning owner refreshes changes during the drive."))
-    if fingerprint in GM_VEHICLES:
+    if fingerprint in GAIN_VEHICLES:
       from openpilot.starpilot.ui.gain_feature import GainFeature
       rows.extend(GainFeature(self.owner).rows(capability, profiles, raw, allowed, repair_allowed))
     rows.extend(self._geometry_rows(capability, profiles, raw, allowed))
@@ -239,11 +239,10 @@ class TorqueFeature:
     return json.dumps(geometry_basis(cp), separators=(",", ":"), allow_nan=False).encode()
 
   def _geometry_rows(self, capability, profiles, raw, allowed):
-    from openpilot.starpilot.lateral.gm_geometry_runtime import geometry_basis, read_geometry
-    from openpilot.starpilot.lateral.torque_runtime import gm_manual_supported_cp
+    from openpilot.starpilot.lateral.gm_geometry_runtime import geometry_basis, geometry_supported_cp, read_geometry
     from openpilot.starpilot.lateral.torque_settings import GeometryProfile
     cp = self.owner.vehicle_params()
-    if cp is None or not gm_manual_supported_cp(cp):
+    if cp is None or not geometry_supported_cp(cp):
       return []
     fingerprint = capability[0]
     profile = profiles.get(fingerprint)
@@ -279,11 +278,10 @@ class TorqueFeature:
     return rows
 
   def _edit_geometry(self, profiles, request, fingerprint, torque_basis):
-    from openpilot.starpilot.lateral.gm_geometry_runtime import geometry_basis
-    from openpilot.starpilot.lateral.torque_runtime import gm_manual_supported_cp
+    from openpilot.starpilot.lateral.gm_geometry_runtime import geometry_basis, geometry_supported_cp
     from openpilot.starpilot.lateral.torque_settings import GeometryProfile, replace_geometry
     cp = self.owner.vehicle_params()
-    if cp is None or not gm_manual_supported_cp(cp) or request.related_source != self._geometry_token(cp):
+    if cp is None or not geometry_supported_cp(cp) or request.related_source != self._geometry_token(cp):
       raise ValueError("Changed geometry source")
     if not {"ForceAutoTuneOff", SELECTION_KEY} <= dict(request.dependencies).keys():
       raise ValueError("Missing geometry source evidence")
