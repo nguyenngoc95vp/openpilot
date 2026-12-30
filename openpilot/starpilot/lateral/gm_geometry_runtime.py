@@ -6,6 +6,25 @@ from openpilot.starpilot.lateral.torque_settings import DOCUMENT_KEY, MAX_DOCUME
 from openpilot.starpilot.saved_source import read_saved
 
 
+def geometry_supported_cp(CP) -> bool:
+  """Exact Mazda CX-8 TI_RE admission; retain the existing exact GM policies."""
+  from opendbc.car import structs
+  from opendbc.car.mazda.values import MazdaSafetyFlags
+  from openpilot.starpilot.lateral.torque_runtime import gm_manual_supported_cp, supported_cp
+  if gm_manual_supported_cp(CP):
+    return True
+  try:
+    required_flags = int(MazdaSafetyFlags.TORQUE_INTERCEPTOR | MazdaSafetyFlags.RADAR_EMULATION)
+    required_safety = int(MazdaSafetyFlags.GEN1 | MazdaSafetyFlags.TORQUE_INTERCEPTOR | MazdaSafetyFlags.RADAR_EMULATION)
+    return bool(str(CP.carFingerprint) == 'MAZDA_CX8' and str(CP.brand) == 'mazda' and
+      supported_cp(CP) and not CP.passive and not CP.dashcamOnly and not CP.notCar and
+      (int(CP.flags) & required_flags) == required_flags and len(CP.safetyConfigs) == 1 and
+      CP.safetyConfigs[0].safetyModel == structs.CarParams.SafetyModel.mazda and
+      int(CP.safetyConfigs[0].safetyParam) == required_safety)
+  except (AttributeError, IndexError, TypeError, ValueError, OverflowError):
+    return False
+
+
 @dataclass(frozen=True)
 class GeometrySelection:
   profile: GeometryProfile | None = None
@@ -21,9 +40,9 @@ def geometry_basis(CP):
 
 
 def read_geometry(params, CP):
-  from openpilot.starpilot.lateral.torque_runtime import gm_manual_supported_cp
-  if not gm_manual_supported_cp(CP):
+  if not geometry_supported_cp(CP):
     return GeometrySelection()
+  is_mazda = str(CP.carFingerprint) == 'MAZDA_CX8'
   try:
     raw, readable = read_saved(params, DOCUMENT_KEY, MAX_DOCUMENT_BYTES)
     if not readable or raw is None:
@@ -34,6 +53,9 @@ def read_geometry(params, CP):
         profile.basis != (tune.latAccelFactor, tune.latAccelOffset, tune.friction) or
         profile.geometry.basis != geometry_basis(CP)):
       return GeometrySelection()
+    if is_mazda:
+      # CX-8 exposes only the manual ratio. Do not force the GM stiffness/learning policy.
+      return GeometrySelection(profile.geometry, False)
     from openpilot.starpilot.lateral.learning_preferences import read_preference
     preference = read_preference(params, CP)
     if not preference.valid:
