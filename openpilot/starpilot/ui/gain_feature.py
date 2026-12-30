@@ -2,7 +2,7 @@
 
 import json
 
-from openpilot.starpilot.lateral.torque_runtime import gm_manual_supported_cp as supported_cp
+from openpilot.starpilot.lateral.torque_runtime import gain_supported_cp as supported_cp
 from openpilot.starpilot.lateral.torque_supported import BOLT_VEHICLES
 from openpilot.starpilot.lateral.controller_selection import DOCUMENT_KEY as SELECTION_KEY, ControllerMode, selection_from_bytes
 from openpilot.starpilot.lateral.torque_settings import (DOCUMENT_KEY, GainBasis, FieldChoice, gain_bounds, parse_document, replace_gain, serialize_document)
