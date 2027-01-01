@@ -409,9 +409,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // Mazda GEN1 with the Torque Interceptor and the radar emulation (ladelisandwich fork). The compiled params
     // library does not know these keys; common/params.py serves them from <params>/dx (header-only keys).
     {"TorqueInterceptorEnabled", {PERSISTENT, BOOL, "1"}},
-    {"RadarEmulationEnabled", {PERSISTENT, BOOL}},
+    {"RadarEmulationEnabled", {PERSISTENT, BOOL, "1"}},
     {"LowerMinSetSpeed", {PERSISTENT, BOOL}},
-    {"MazdaHybridLong", {PERSISTENT, BOOL}},
+    {"MazdaHybridLong", {PERSISTENT, BOOL, "0"}},
     {"MazdaSteerLimitClassifier", {PERSISTENT, BOOL}},
     {"MazdaTcsOffAlert", {PERSISTENT, BOOL}},
     {"MazdaWiperWeatherMode", {PERSISTENT, BOOL}},
