@@ -332,7 +332,18 @@ class Controls:
     self.curvature = -self.VM.calc_curvature(steer_angle_without_offset, CS.vEgo, lp.roll)
 
     # Update Torque Params
-    if isinstance(self.LaC, LatControlTorque) and self.torque_host is None and self.torque_learning_allowed:
+    if self.nnff_active:
+      # NNFF Full uses the same filtered live torque parameters as the legacy
+      # mazda-long-ti1-testing controller. Do not route these through the
+      # standard torque controller's native-baseline refinement pipeline.
+      torque_params = self.sm['lateralTorqueParameters']
+      if self.sm.all_checks(['lateralTorqueParameters']) and torque_params.useParams:
+        self.LaC.update_live_torque_params(
+          torque_params.latAccelFactorFiltered,
+          torque_params.latAccelOffsetFiltered,
+          torque_params.frictionCoefficientFiltered,
+        )
+    elif isinstance(self.LaC, LatControlTorque) and self.torque_host is None and self.torque_learning_allowed:
       torque_params = self.sm['lateralTorqueParameters']
       if self.sm.all_checks(['lateralTorqueParameters']) and torque_params.useParams:
         from openpilot.starpilot.flm.native_baseline import apply_native_refinement
@@ -677,6 +688,9 @@ class Controls:
     if cycle_timing is not None:
       cycle_timing.mark()
     if self.nnff_active:
+      # Legacy NNFF updates its model look-ahead offsets from the live lateral
+      # delay service (not the aggregate smoothed delay passed to update()).
+      self.LaC.update_live_delay(self.sm["lateralDelay"].lateralDelay)
       steer, lateral_output, lac_log = self.LaC.update(
         CC.latActive, CS, self.VM, lp, self.steer_limited_by_safety, self.desired_curvature,
         curvature_limited, lat_delay, self.calibrated_pose, model_v2
