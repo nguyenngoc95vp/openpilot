@@ -21,6 +21,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
 from openpilot.selfdrive.controls.lib.highway_correction_gain import HighwayCorrectionGain, predicted_lateral_accels, read_gain
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
+from openpilot.selfdrive.controls.lib.nnff_controller import LatControlNNFF
 from openpilot.selfdrive.controls.lib.lateral_controller_factory import create_lateral_controller
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl
 from openpilot.selfdrive.modeld.constants import LAT_SMOOTH_SECONDS
@@ -165,6 +166,21 @@ class Controls:
     self.LaC = create_lateral_controller(
       self.CP, self.CI, DT_CTRL, mode=self.lateral_controller_selection.mode, turn_assist=self.vehicle_startup_preferences.turn_assist
     )
+    self.nnff_active = False
+    if (self.CP.brand == "mazda" and str(self.CP.carFingerprint) == "MAZDA_CX8" and
+        self.params.get_bool("MazdaNNFFEnabled")):
+      try:
+        nnff_controller = LatControlNNFF(self.CP, self.CI, DT_CTRL, self.LaC)
+        self.LaC = nnff_controller
+        self.nnff_active = True
+        # NNFF Full is a replacement controller, not an overlay. Disable
+        # torque-PID learning/tuning owners while it owns lateral control.
+        self.torque_host = None
+        self.lateral_gain_owner = None
+        manual_effects, manual_status = None, "nnff_controller"
+        cloudlog.warning("Experimental Mazda CX-8 NNFF Full controller selected; CX-9 model substitute")
+      except Exception as e:
+        cloudlog.error(f"Mazda CX-8 NNFF unavailable; using normal torque controller: {e}")
     if isinstance(self.LaC, LatControlTorque):
       # Only the actual startup owner reads configuration; replay clones stay pure.
       if manual_effects is not None and (manual_effects.profile.context[1] != str(self.LaC.controller_mode) or
@@ -196,10 +212,14 @@ class Controls:
     from openpilot.starpilot.lateral.learning_preferences import read_preference
 
     preference = read_preference(self.params, self.CP)
-    route_effects, self.route_flm_status = self._configure_route_tune(manual_status)
-    self.global_learning = (
-      GlobalRuntime(self.CP, self.CI, self.LaC, confirmed_live_history=load_confirmed_history(self.params)) if preference.valid and preference.enabled else None
-    )
+    if self.nnff_active:
+      route_effects, self.route_flm_status = None, "nnff_controller"
+      self.global_learning = None
+    else:
+      route_effects, self.route_flm_status = self._configure_route_tune(manual_status)
+      self.global_learning = (
+        GlobalRuntime(self.CP, self.CI, self.LaC, confirmed_live_history=load_confirmed_history(self.params)) if preference.valid and preference.enabled else None
+      )
     # Load optional capture and live-trial code before the first control command.
     # Engagement must not compile/import replay and feedback modules in the loop.
     if self.global_learning is not None and self.global_learning.descriptor is not None:
@@ -656,9 +676,15 @@ class Controls:
         automatic = None
     if cycle_timing is not None:
       cycle_timing.mark()
-    steer, lateral_output, lac_log = self.LaC.update(
-      CC.latActive, CS, self.VM, lp, self.steer_limited_by_safety, self.desired_curvature, curvature_limited, lat_delay
-    )
+    if self.nnff_active:
+      steer, lateral_output, lac_log = self.LaC.update(
+        CC.latActive, CS, self.VM, lp, self.steer_limited_by_safety, self.desired_curvature,
+        curvature_limited, lat_delay, self.calibrated_pose, model_v2
+      )
+    else:
+      steer, lateral_output, lac_log = self.LaC.update(
+        CC.latActive, CS, self.VM, lp, self.steer_limited_by_safety, self.desired_curvature, curvature_limited, lat_delay
+      )
     actuators.torque = float(steer)
     if self.CP.steerControlType == car.CarParams.SteerControlType.curvature:
       actuators.curvature = float(lateral_output)
