@@ -165,15 +165,15 @@ class LatControlNNFF(LatControl):
     if not self.nnff_loaded:
       raise ValueError("No NNFF model available for this vehicle")
 
-    # Reuse only the vehicle-specific torque conversion, TI ceiling and
-    # vehicle-model extension from the ordinary Mazda controller. NNFF owns
-    # the steering PID/output path when selected.
-    self.torque_params = normal_controller.torque_params.as_builder()
+    # Match the legacy Mazda NNFF Full controller's vehicle torque model.
+    # Keep SP7's TI normalized output ceiling (700/800) as the controller limit;
+    # the independent Mazda CarController ceiling guard remains active as well.
+    self.torque_params = CP.lateralTuning.torque.as_builder()
     self.torque_from_lateral_accel = CI.torque_from_lateral_accel()
     self.steering_angle_deadzone_deg = self.torque_params.steeringAngleDeadzoneDeg
     self.steer_max = normal_controller.steer_max
-    self.starpilot_extension = getattr(normal_controller, "starpilot_extension", None)
-    self.mazda_ti = getattr(normal_controller, "mazda_ti", None)
+    # Legacy NNFF does not apply the ordinary torque controller's TI speed shaping
+    # or vehicle-model extension on top of its learned feedforward response.
 
     self.pid = PIDController(1.0, 0.3, 0.0, pos_limit=self.steer_max, neg_limit=-self.steer_max, rate=1/self.dt)
     self.friction_look_ahead_bp = [9.0, 30.0]
@@ -202,13 +202,15 @@ class LatControlNNFF(LatControl):
     self.past_future_len = len(self.past_times) + len(self.nn_future_times)
 
   def update_live_torque_params(self, latAccelFactor, latAccelOffset, friction):
+    # Same live-parameter update as the original mazda-long-ti1-testing NNFF.
     self.torque_params.latAccelFactor = latAccelFactor
     self.torque_params.latAccelOffset = latAccelOffset
     self.torque_params.friction = friction
 
   def update(self, active, CS, VM, params, steer_limited_by_safety, desired_curvature, curvature_limited, lat_delay, calibrated_pose=None, model_data=None):
-    if self.mazda_ti is not None:
-      self.mazda_ti.shape(self, CS.vEgo)
+    # NNFF Full follows the legacy controller path; do not apply the ordinary
+    # Mazda TI speed-shaped torque plant here. The CarController still enforces
+    # the independent TI_CEILING and steering rate/driver limits.
     pid_log = log.ControlsState.LateralTorqueState.new_message()
     if not active:
       output_torque = 0.0
