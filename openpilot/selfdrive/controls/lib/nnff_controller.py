@@ -193,6 +193,10 @@ class LatControlNNFF(LatControl):
     self.past_future_len = len(self.past_times) + len(self.nn_future_times)
     self.roll_deque = deque(maxlen=history_check_frames[0])
 
+  def update_limits(self):
+    # The Mazda TI ceiling is expressed in normalized steering torque.
+    self.pid.set_limits(self.steer_max, -self.steer_max)
+
   def update_live_delay(self, lat_delay):
     self.nn_future_times = [time + lat_delay for time in self.future_times]
     self.past_future_len = len(self.past_times) + len(self.nn_future_times)
@@ -203,6 +207,8 @@ class LatControlNNFF(LatControl):
     self.torque_params.friction = friction
 
   def update(self, active, CS, VM, params, steer_limited_by_safety, desired_curvature, curvature_limited, lat_delay, calibrated_pose=None, model_data=None):
+    if self.mazda_ti is not None:
+      self.mazda_ti.shape(self, CS.vEgo)
     pid_log = log.ControlsState.LateralTorqueState.new_message()
     if not active:
       output_torque = 0.0
