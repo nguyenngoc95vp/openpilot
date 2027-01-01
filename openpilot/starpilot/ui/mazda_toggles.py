@@ -36,6 +36,7 @@ DESCRIPTIONS = {
     "so the following distance and acceleration are not changed.)"
   ),
   "MazdaHornBookmark": tr_noop("A tap of the horn bookmarks the moment in the drive, like the bookmark wheel button."),
+  "MazdaNNFFEnabled": tr_noop("Experimental replacement steering controller for Mazda CX-8. Uses the available CX-9 NNFF model as a substitute; not validated for CX-8. The ordinary SP7 torque controller remains active when this switch is off."),
 }
 
 # param -> title, in the order the rows appear (after Dom's own toggles)
@@ -47,6 +48,7 @@ TITLES = {
   "MazdaTcsOffAlert": tr_noop("Traction Control Off Alert"),
   "MazdaWiperWeatherMode": tr_noop("Wipers Mean Rain"),
   "MazdaHornBookmark": tr_noop("Horn Tap Bookmarks"),
+  "MazdaNNFFEnabled": tr_noop("NNFF Full (CX-8)"),
   "LowerMinSetSpeed": tr_noop("Lower Minimum Set Speed"),
 }
 
