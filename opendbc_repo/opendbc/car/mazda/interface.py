@@ -36,7 +36,7 @@ class CarInterface(CarInterfaceBase):
 
     # Upstream keeps every Mazda but the CX-5 2022 and CX-9 2021 dashcam-only (the 45 km/h steering floor). With the
     # Torque Interceptor installed every platform drives.
-    ret.dashcamOnly = candidate not in (CAR.MAZDA_CX5_2022, CAR.MAZDA_CX9_2021) and not p.get_bool("TorqueInterceptorEnabled")
+    ret.dashcamOnly = candidate not in (CAR.MAZDA_CX5_2022, CAR.MAZDA_CX9_2021, CAR.MAZDA_CX8) and not p.get_bool("TorqueInterceptorEnabled")
 
     ret.steerLimitTimer = 0.8
 
