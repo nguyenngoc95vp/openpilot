@@ -1,0 +1,3 @@
+[submodule "jetlink_repo"]
+	path = jetlink_repo
+	url = https://github.com/zoompilot/jetlink.git

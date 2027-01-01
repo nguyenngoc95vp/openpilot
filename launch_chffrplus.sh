@@ -120,8 +120,11 @@ function launch {
   export PYTHONPATH="$DIR/starpilot/third_party:$PWD"
   sp_launch_timing "pythonpath_done"
 
+  # Jetlink's import path and USB power handoff (the link is off by default).
+  ln -sfn "$DIR/jetlink_repo/jetlink" "$DIR/jetlink"
   # hardware specific init
   if [ -f /AGNOS ]; then
+    sudo -n bash "$DIR/jetlink/comma/jetlink-root.sh" boot /data/params/d/JetlinkLink &
     agnos_init
   fi
   sp_launch_timing "hardware_init_done"
